@@ -75,8 +75,15 @@ func main() {
 	}
 }
 
+// name tells relays apart. The address is part of it because two relays on one
+// computer cannot share it.
+func name(cfg config.Config) string {
+	host, _ := os.Hostname()
+	return host + "/" + cfg.HTTPAddr
+}
+
 func client(cfg config.Config) gcn.Config {
-	return gcn.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Group: cfg.Group, Topics: cfg.Topics, Domain: cfg.Domain,
+	return gcn.Config{Instance: name(cfg), ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Group: cfg.Group, Topics: cfg.Topics, Domain: cfg.Domain,
 		OnlyNew: cfg.OnlyNew, Brokers: cfg.Brokers, TokenURL: cfg.TokenURL, Insecure: cfg.Insecure}
 }
 
@@ -128,8 +135,26 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 	}
 	defer db.Close()
 
+	// Take the address first. While we hold it, no other relay of our name is
+	// running, so whatever that name was still sending was ours.
+	hl, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		return err
+	}
+	defer hl.Close()
+	gl, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		return err
+	}
+	defer gl.Close()
+	if n, err := db.TakeBack(ctx, name(cfg)); err != nil {
+		return err
+	} else if n > 0 {
+		log.Info("picking up deliveries that were cut off", "count", n)
+	}
+
 	hub := &watch.Hub{}
-	dl := &deliver.Deliverer{Store: db, Log: log, AllowPrivate: cfg.AllowPrivate}
+	dl := &deliver.Deliverer{Store: db, Log: log, Name: name(cfg), AllowPrivate: cfg.AllowPrivate}
 	line := func() ingest.Status { return ingest.Status{Line: ingest.Off} }
 
 	// Everything below stops when one part fails or the program is told to.
@@ -164,19 +189,6 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("GCN_CLIENT_ID is not set: serving stored alerts only")
 	}
 
-	hl, err := net.Listen("tcp", cfg.HTTPAddr)
-	if err != nil {
-		stop(err)
-		wg.Wait()
-		return err
-	}
-	gl, err := net.Listen("tcp", cfg.GRPCAddr)
-	if err != nil {
-		hl.Close()
-		stop(err)
-		wg.Wait()
-		return err
-	}
 	a := &api.Server{Store: db, Hub: hub, Deliver: dl, Line: line, Log: log, Token: cfg.Token, AllowPrivate: cfg.AllowPrivate, Version: version(), Pages: web.Files}
 	hs := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		BaseContext: func(net.Listener) context.Context { return ctx }} // ends live streams when we stop

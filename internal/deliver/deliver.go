@@ -31,6 +31,7 @@ const refusals = 5
 type Deliverer struct {
 	Store        *store.Store
 	Log          *slog.Logger
+	Name         string        // of this relay; see store.TakeBack
 	AllowPrivate bool          // let webhooks go to private networks and plain http
 	Timeout      time.Duration // for one call; default 10 s
 	AtOnce       int           // calls at the same time for one subscription; default 4
@@ -144,7 +145,7 @@ func (d *Deliverer) send(ctx context.Context, r *run) {
 		room := d.AtOnce - len(free)
 		if room > 0 && ctx.Err() == nil {
 			sub := *r.sub.Load()
-			jobs, err := d.Store.Claim(ctx, sub.ID, room, time.Now().UTC(), d.Timeout+20*time.Second)
+			jobs, err := d.Store.Claim(ctx, d.Name, sub.ID, room, time.Now().UTC(), d.Timeout+20*time.Second)
 			if err != nil && ctx.Err() == nil {
 				d.Log.Error("take deliveries; will try again", "error", err)
 			}

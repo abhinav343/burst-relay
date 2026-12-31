@@ -148,7 +148,7 @@ func TestOneStrangeAlertDoesNotStopTheRest(t *testing.T) {
 
 func claim(t *testing.T, s *Store, sub Subscription, now time.Time) []Job {
 	t.Helper()
-	return must[[]Job](t)(s.Claim(ctx, sub.ID, 10, now, 30*time.Second))
+	return must[[]Job](t)(s.Claim(ctx, "me", sub.ID, 10, now, 30*time.Second))
 }
 
 func TestClaimKeepsOrderWithinAnEvent(t *testing.T) {
@@ -181,6 +181,23 @@ func TestClaimKeepsOrderWithinAnEvent(t *testing.T) {
 	}
 }
 
+func TestARestartedRelayTakesItsWorkBack(t *testing.T) {
+	s := open(t)
+	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil)}, t0))
+	claim(t, s, sub, t0)
+	must[int64](t)(s.TakeBack(ctx, "someone else"))
+	if got := claim(t, s, sub, t0); len(got) != 0 {
+		t.Fatal("took work from a relay that is still running")
+	}
+	if n := must[int64](t)(s.TakeBack(ctx, "me")); n != 1 {
+		t.Fatal(n)
+	}
+	if got := claim(t, s, sub, t0); len(got) != 1 {
+		t.Fatal("should be free at once")
+	}
+}
+
 func TestTwoSendersNeverGetTheSameJob(t *testing.T) {
 	s := open(t)
 	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
@@ -197,7 +214,7 @@ func TestTwoSendersNeverGetTheSameJob(t *testing.T) {
 		go func() {
 			defer wg.Done()
 			for range 40 {
-				jobs, err := s.Claim(ctx, sub.ID, 3, t0, time.Minute)
+				jobs, err := s.Claim(ctx, "me", sub.ID, 3, t0, time.Minute)
 				if err != nil {
 					t.Error(err)
 				}

@@ -156,7 +156,7 @@ type Job struct {
 // senders for the length of the lease. If the sender dies, the lease runs out
 // and someone else gets them. A delivery waits while an earlier one about the
 // same event is still pending.
-func (s *Store) Claim(ctx context.Context, subID string, max int, now time.Time, lease time.Duration) ([]Job, error) {
+func (s *Store) Claim(ctx context.Context, who, subID string, max int, now time.Time, lease time.Duration) ([]Job, error) {
 	rows, err := s.pool.Query(ctx, `
 		WITH due AS (
 			SELECT d.id FROM deliveries d
@@ -166,11 +166,11 @@ func (s *Store) Claim(ctx context.Context, subID string, max int, now time.Time,
 				AND e.event_key <> '' AND e.state = 'pending' AND e.id < d.id)
 			ORDER BY d.id LIMIT $3 FOR UPDATE SKIP LOCKED
 		), taken AS (
-			UPDATE deliveries SET attempts = attempts + 1, leased_until = $4 WHERE id IN (SELECT id FROM due)
+			UPDATE deliveries SET attempts = attempts + 1, leased_until = $4, leased_by = $5 WHERE id IN (SELECT id FROM due)
 			RETURNING id, attempts, followed, give_up_at, notice_seq
 		)
 		SELECT id, attempts, followed, give_up_at, notice_seq FROM taken ORDER BY id`,
-		subID, now, max, now.Add(lease))
+		subID, now, max, now.Add(lease), who)
 	if err != nil {
 		return nil, err
 	}
@@ -190,6 +190,15 @@ func (s *Store) Claim(ctx context.Context, subID string, max int, now time.Time,
 		crash.Point("after-claim")
 	}
 	return jobs, nil
+}
+
+// TakeBack ends the leases a relay of this name still held when it died, so
+// that what it was sending goes out again at once. Only call it when no other
+// relay with the same name can be running.
+func (s *Store) TakeBack(ctx context.Context, who string) (int64, error) {
+	tag, err := s.pool.Exec(ctx, `UPDATE deliveries SET leased_until = '-infinity'
+		WHERE state = 'pending' AND leased_by = $1 AND leased_until > '-infinity'`, who)
+	return tag.RowsAffected(), err
 }
 
 // NextDue says when the next delivery for a subscription may be tried.

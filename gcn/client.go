@@ -36,6 +36,14 @@ type Config struct {
 	// between runs. With a new name each time, everything sent while you were
 	// away is missed or read again.
 	Group string
+	// Instance names this one program within the group, and must stay the same
+	// between runs. With it, a program that crashed gets its topics back the
+	// moment it restarts. Without it, Kafka first waits SessionTimeout for the
+	// old one to come back. Two running programs must not share an instance.
+	Instance string
+	// SessionTimeout is how long Kafka waits for a program that went quiet
+	// before it gives its topics to another. Default 10 seconds.
+	SessionTimeout time.Duration
 	// Topics to read. Empty means DefaultTopics.
 	Topics []string
 	// Domain is gcn.nasa.gov, or test.gcn.nasa.gov for NASA's test system.
@@ -77,6 +85,9 @@ func (c *Config) fill() error {
 	if len(missing) > 0 {
 		return fmt.Errorf("gcn: %s missing", strings.Join(missing, ", "))
 	}
+	if c.SessionTimeout == 0 {
+		c.SessionTimeout = 10 * time.Second
+	}
 	if c.Domain == "" {
 		c.Domain = "gcn.nasa.gov"
 	}
@@ -110,6 +121,8 @@ func New(c Config) (*Client, error) {
 			return oauth.Auth{Token: t}, err
 		})),
 		kgo.ConsumerGroup(c.Group),
+		kgo.SessionTimeout(c.SessionTimeout),
+		kgo.HeartbeatInterval(c.SessionTimeout / 4),
 		kgo.ConsumeTopics(slices.Compact(slices.Sorted(slices.Values(c.Topics)))...),
 		kgo.ConsumeResetOffset(start),
 		kgo.DisableAutoCommit(),
@@ -119,6 +132,9 @@ func New(c Config) (*Client, error) {
 		// A sky map can make one alert several megabytes long.
 		kgo.FetchMaxBytes(32 << 20),
 		kgo.FetchMaxPartitionBytes(16 << 20),
+	}
+	if c.Instance != "" {
+		opts = append(opts, kgo.InstanceID(c.Instance))
 	}
 	if !c.Insecure {
 		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))

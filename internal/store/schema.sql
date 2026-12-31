@@ -56,6 +56,7 @@ CREATE TABLE IF NOT EXISTS deliveries (
     attempts        integer NOT NULL DEFAULT 0,
     next_at         timestamptz NOT NULL,
     leased_until    timestamptz NOT NULL DEFAULT '-infinity',
+    leased_by       text NOT NULL DEFAULT '',
     created_at      timestamptz NOT NULL,
     give_up_at      timestamptz NOT NULL,
     finished_at     timestamptz,
