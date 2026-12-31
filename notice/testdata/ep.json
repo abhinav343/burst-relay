@@ -1,0 +1,1 @@
+{"$schema":"https://gcn.nasa.gov/schema/v7.4.0/gcn/notices/einstein_probe/wxt/alert.schema.json","instrument":"WXT","trigger_time":"2026-12-30T21:46:05.13Z","id":["01709990001"],"ra":120.5,"dec":-40.25,"ra_dec_error":0.05,"image_snr":9.1}

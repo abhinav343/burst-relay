@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<voe:VOEvent ivorn="ivo://org.svom/fsc#sb26123001_grm-trigger" role="observation" version="2.0" xmlns:voe="http://www.ivoa.net/xml/VOEvent/v2.0">
+  <Who><AuthorIVORN>ivo://org.svom/fsc</AuthorIVORN><Date>2026-12-30T07:14:22</Date></Who>
+  <What>
+    <Param name="Packet_Type" value="201"/>
+    <Group name="Svom_Identifiers"><Param name="Burst_Id" value="sb26123001"/><Param name="Instrument" value="GRM"/></Group>
+    <Group name="Satellite_Info"><Param name="Attitude_Ra" value="10.5"/><Param name="Attitude_Dec" value="-3"/></Group>
+  </What>
+  <WhereWhen><ObsDataLocation><ObservationLocation><AstroCoords coord_system_id="UTC-ICRS-GEO"><Time unit="s"><TimeInstant><ISOTime>2026-12-30T07:13:40.2</ISOTime></TimeInstant></Time></AstroCoords></ObservationLocation></ObsDataLocation></WhereWhen>
+</voe:VOEvent>

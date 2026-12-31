@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<voe:VOEvent ivorn="ivo://nasa.gsfc.gcn/Fermi#GBM_Fin_Pos_2026-12-30T14:02:11.40_900000001_0-123" role="observation" version="1.1" xmlns:voe="http://www.ivoa.net/xml/VOEvent/v1.1">
+  <Who><AuthorIVORN>ivo://nasa.gsfc.tan/gcn</AuthorIVORN><Author><shortName>Fermi (via VO-GCN)</shortName></Author><Date>2026-12-30T14:12:00</Date></Who>
+  <What>
+    <Param name="Packet_Type" value="115"/>
+    <Param name="TrigID" value="900000001" ucd="meta.id"/>
+    <Param name="Sequence_Num" value="0"/>
+    <Group name="Trigger_ID"><Param name="Def_NOT_a_GRB" value="false"/><Param name="Test_Submission" value="false"/></Group>
+  </What>
+  <WhereWhen><ObsDataLocation xmlns="http://www.ivoa.net/xml/STC/stc-v1.30.xsd"><ObservationLocation>
+    <AstroCoords coord_system_id="UTC-FK5-GEO">
+      <Time unit="s"><TimeInstant><ISOTime>2026-12-30T14:02:11.40</ISOTime></TimeInstant></Time>
+      <Position2D unit="deg"><Name1>RA</Name1><Name2>Dec</Name2><Value2><C1>83.6300</C1><C2>22.0100</C2></Value2><Error2Radius>1.2500</Error2Radius></Position2D>
+    </AstroCoords>
+  </ObservationLocation></ObsDataLocation></WhereWhen>
+  <Citations><EventIVORN cite="followup">ivo://nasa.gsfc.gcn/Fermi#GBM_Alert_2026-12-30T14:02:11.40_900000001_1-1</EventIVORN></Citations>
+</voe:VOEvent>
