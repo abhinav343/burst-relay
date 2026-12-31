@@ -44,6 +44,8 @@ def test_numbers_on_the_page_are_the_measured_ones(chrome, site):
 
 def test_toy(chrome, site):
     chrome.get(site)
+    chrome.get_log("browser")  # other tests share this browser
+    chrome.get(site)
     lane = lambda w: text(chrome, f"#lane-{w} output")
     chrome.execute_script("toy.stop(); toy.step(5200)")
     plug = one(chrome, "#plug")

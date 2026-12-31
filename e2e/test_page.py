@@ -47,11 +47,13 @@ def test_new_alerts_appear_by_themselves_newest_first(page):
 
 def test_one_alert_opens_with_its_whole_event_and_the_original(page):
     fill(page, "q", "Fermi", "#find")
-    row = lambda d: next(r for r in every(d, "tr.row") if "update" in r.text and "Fermi" in r.text)
-    page.wait.until(lambda d: all("Fermi" in r.text for r in every(d, "tr.row")[:5]) and row(d))
-    r = row(page)
-    seq = r.get_attribute("data-seq")
-    click(page, r.find_element("css selector", "button"))
+    # The search redraws the list, so look and click in one go.
+    seq = page.wait.until(lambda d: d.execute_script("""
+        const rows = [...document.querySelectorAll('tr.row')];
+        if (!rows.length || rows.some(r => !/Fermi/.test(r.textContent))) return null;
+        const r = rows.find(r => r.querySelector('.type.update'));
+        r?.querySelector('button').click();
+        return r?.dataset.seq"""))
     page.wait.until(lambda d: len(every(d, ".story li")) >= 2)
     assert "initial" in every(page, ".story li")[0].text
     assert page.find_element("css selector", f"tr.row[data-seq='{seq}'] button").get_attribute("aria-expanded") == "true"
