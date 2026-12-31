@@ -1,0 +1,102 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Burst Relay: NASA's sky alerts, stored before they are sent</title>
+<meta name="description" content="A Go service that reads NASA's alerts about gamma-ray bursts and passes them on. Pull the plug on four ways of reading them and see what each one loses.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="toy.js"></script>
+</head>
+<body>
+<header>
+  <h1>Burst Relay</h1>
+  <a href="https://github.com/abhinav343/burst-relay">Code on GitHub</a>
+</header>
+
+<main>
+<section class="toy" aria-labelledby="plug">
+  <p class="lead">When a satellite sees a gamma-ray burst, telescopes on the ground have minutes to look at the same spot. NASA sends the alert out as a message. If your program is down at that moment, does it ever get it?</p>
+  <button type="button" id="plug">Pull the plug</button>
+  <p id="now" role="status">All four programs are running.</p>
+  <div class="lanes">
+    <div class="lane" id="lane-quick-start"><h2>Quick start</h2><p>Begins at the newest alert every time.</p><div class="cells" role="img"></div><output></output></div>
+    <div class="lane" id="lane-fixed-name"><h2>Fixed name</h2><p>Tells Kafka on a timer which alerts it was given.</p><div class="cells" role="img"></div><output></output></div>
+    <div class="lane" id="lane-commit-after"><h2>Commit after</h2><p>Tells Kafka when the work on an alert is done.</p><div class="cells" role="img"></div><output></output></div>
+    <div class="lane" id="lane-burst-relay"><h2>Burst Relay</h2><p>Stores the alert, then sends it until the receiver says yes.</p><div class="cells" role="img"></div><output></output></div>
+  </div>
+  <div class="controls">
+    <fieldset><legend>Handling one alert is</legend>
+      <label><input type="radio" name="work" value="quick" checked><span>quick</span></label>
+      <label><input type="radio" name="work" value="slow"><span>slow, like fetching a sky map</span></label></fieldset>
+    <button type="button" id="pause">Stop time</button>
+    <button type="button" id="again">Start over</button>
+  </div>
+  <ul class="key"><li><i class="once"></i>handled</li><li><i class="working"></i>being handled</li><li><i class="twice">2</i>handled twice</li><li><i class="lost">×</i>lost</li><li><i class="waiting"></i>waiting in Kafka</li></ul>
+  <p class="small">This part is a drawing of the four rules, made to be played with. What happened to the real programs is below.</p>
+</section>
+
+<section class="found" aria-labelledby="found-h">
+  <h2 id="found-h">What happened when I really killed them</h2>
+  <p>I ran all four as real programs against a stand-in for NASA's broker, killed them at the same random moments, and started them again. They all read the same made-up alerts.</p>
+  <table>
+    <caption>Alerts lost and repeated, all runs added up</caption>
+    <thead><tr><th scope="col">Way of reading</th><th scope="col">Lost</th><th scope="col">Repeated</th></tr></thead>
+    <tbody data-setting="quick work">
+      <tr class="group"><th scope="rowgroup" colspan="3">Quick work: 1,642 alerts, 30 crashes</th></tr>
+      <tr data-way="quick-start"><th scope="row">Quick start</th><td><b></b>186</td><td>0</td></tr>
+      <tr data-way="fixed-name"><th scope="row">Fixed name</th><td>0</td><td><b></b>330</td></tr>
+      <tr data-way="commit-after"><th scope="row">Commit after</th><td>0</td><td><b></b>1</td></tr>
+      <tr data-way="burst-relay"><th scope="row">Burst Relay</th><td>0</td><td><b></b>6</td></tr>
+    </tbody>
+    <tbody data-setting="slow work">
+      <tr class="group"><th scope="rowgroup" colspan="3">Slow work: 302 alerts, 60 crashes</th></tr>
+      <tr data-way="quick-start"><th scope="row">Quick start</th><td><b></b>87</td><td>0</td></tr>
+      <tr data-way="fixed-name"><th scope="row">Fixed name</th><td><b></b>37</td><td>0</td></tr>
+      <tr data-way="commit-after"><th scope="row">Commit after</th><td>0</td><td><b></b>1</td></tr>
+      <tr data-way="burst-relay"><th scope="row">Burst Relay</th><td>0</td><td><b></b>53</td></tr>
+    </tbody>
+  </table>
+  <div class="two">
+    <p>The surprise for me was <strong>fixed name</strong>. It is what you get from librdkafka, the library under NASA's Python client, if you pick a group name and change nothing else. It looks safe: with quick work it lost nothing. With slow work it lost an alert in more than half of the crashes, because Kafka had already been told about the alert it was still working on.</p>
+    <p><strong>Commit after</strong> did as well as my relay, and repeated less. If you have one program and one job, do that. The relay repeats more because it dies while a receiver is still busy, and asks again. Every repeat had the same <code>webhook-id</code> as the first, so a receiver that checks it handles each alert once. What the relay adds is many receivers that can't hold each other up.</p>
+  </div>
+  <h3>My predictions</h3>
+  <p>I wrote five before there was any code. Four held.</p>
+  <ol>
+    <li><strong>Right.</strong> Quick start loses everything sent while it is down: 190 of 190. I had not thought of the 83 others: alerts it had not finished when it died, and ones that came before it was listening again.</li>
+    <li><strong>Right.</strong> With quick work, fixed name loses none and repeats up to five seconds of alerts per crash. It was about two seconds on average.</li>
+    <li><strong>Right.</strong> With slow work, fixed name loses an alert in more than a third of crashes. It was 37 alerts in 60 crashes.</li>
+    <li><strong>Right.</strong> Commit after loses none and repeats at most one per crash.</li>
+    <li><strong>Wrong.</strong> I said Burst Relay repeats at most one per crash. One run had 13 repeats in 12 crashes, because up to four calls can be under way at once. It lost none, as I said.</li>
+  </ol>
+  <p class="small">The first three are small Go programs that follow the rules. They are not NASA's Python client. For slow work I made both times ten times shorter than in real life, so that a run takes a minute. I crashed the programs far more often than anything crashes in real use, so read these numbers per crash and not as a share of alerts. <a href="results.json">All the runs</a>.</p>
+</section>
+
+<section class="does" aria-labelledby="does-h">
+  <h2 id="does-h">What it does</h2>
+  <dl>
+    <div><dt>Reads four alert formats as one</dt><dd>NASA's JSON, the older VOEvent XML, gravitational-wave alerts from LIGO, Virgo and KAGRA, and the circulars astronomers write to each other.</dd></div>
+    <div><dt>Sends only what you can use</dt><dd>“Bursts, known to within 5°, that will be 30° up in a dark sky here in the next 6 hours.”</dd></div>
+    <div><dt>Never forgets a retraction</dt><dd>If you were sent an alert, you are sent every correction to it, even when the correction has no position and your filter asks for one.</dd></div>
+    <div><dt>Knows a quiet sky from a dead line</dt><dd>NASA sends a heartbeat every second. When it stops, the relay's page turns orange and says so.</dd></div>
+    <div><dt>Sends signed webhooks or a gRPC stream</dt><dd>With retries for 24 hours, the order kept within each event, and a history of every try.</dd></div>
+  </dl>
+  <figure><img src="page.png" width="1360" height="1540" alt="The relay's own page: the word LIVE across a green field, then a map of the sky with marks for each event." loading="lazy"><figcaption>The relay's page. The alerts in this picture are made up.</figcaption></figure>
+</section>
+
+<section class="run" aria-labelledby="run-h">
+  <h2 id="run-h">Try it</h2>
+  <p>With Docker, this starts the relay with a stand-in that sends made-up alerts. No NASA account needed.</p>
+  <pre><code>git clone https://github.com/abhinav343/burst-relay
+cd burst-relay
+docker compose up --build</code></pre>
+  <p>Then open <code>http://127.0.0.1:8088</code>. For the real alerts you need a free account at <a href="https://gcn.nasa.gov/quickstart">gcn.nasa.gov</a>. The <a href="https://github.com/abhinav343/burst-relay#readme">README</a> says what to do with it.</p>
+</section>
+</main>
+
+<footer><p>The alerts come from NASA's <a href="https://gcn.nasa.gov">General Coordinates Network</a>. NASA has not made, checked or approved this.</p></footer>
+</body>
+</html>
