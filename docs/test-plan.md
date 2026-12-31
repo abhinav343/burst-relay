@@ -1,0 +1,44 @@
+# Burst Relay: test plan
+
+## What could go wrong, and the test for it
+
+| Risk | Test |
+|---|---|
+| Alert lost or doubled when the relay dies | stop it at every named step, and kill it at random times |
+| Alert lost when the database goes away | cut the database connection in the middle of a stream |
+| A strange alert blocks the ones behind it | feed broken JSON, broken XML, zero bytes, huge numbers and random bytes, and check that the next good alert arrives |
+| Topic rebuilt, offsets restart | same offsets with different content must be stored |
+| Reader skips a number | many writers at once while a reader follows |
+| Retraction dropped by a filter | subscription with a position filter gets the retraction |
+| Update overtakes the first alert | receiver that fails the first alert several times |
+| One slow receiver holds up the others | one receiver that never answers next to a fast one |
+| Two relays by accident | both running against the same database |
+| Token page asked too often | count requests over a simulated day |
+| Wrong sky position | compare with Astropy |
+| Alerts read wrongly | read all of NASA's published example notices |
+| Webhook used to reach a private network | private, loopback and link-local addresses, by number and by name |
+
+## The crash experiment
+
+**Question.** How many alerts do common ways of reading GCN lose or repeat when the program dies?
+
+Four readers follow the same stand-in broker at the same time. Each handles an alert by posting it to a receiver that counts. All four are killed at the same moments and started again after the same wait. The kill is a real process kill.
+
+1. **Quick start.** A new random group name at each start, reading from the newest alert. This is what the Python client does if you do not set `group.id`, together with librdkafka's default for where to start.
+2. **Fixed name.** One group name, offsets committed on a 5 second timer. An offset counts as read as soon as the program is handed the alert. These are librdkafka's defaults.
+3. **Commit after.** One group name, offset committed after the alert has been handled.
+4. **Burst Relay.** The real service with one webhook subscription.
+
+The first three are small Go programs that copy the rule. They are not the Python client itself.
+
+**Two settings.** *Quick work*: handling takes 30 ms. *Slow work*: handling takes longer than the commit timer, as when a program downloads a sky map or waits for a dome. For slow work I shrink both times by ten (timer 500 ms, handling 800 ms) so that a run takes about a minute.
+
+**Counts.** Lost: published, never reached the receiver. Repeated: reached the receiver again. For Burst Relay I count repeats twice, before and after dropping repeated `webhook-id`s. Results are given per crash, because a percentage would depend on how fast I send alerts, and NASA sends far fewer.
+
+**Predictions, written on 31 December 2026 before any code existed**
+
+1. Quick start loses every alert published while it is down, and repeats none.
+2. Fixed name with quick work loses none or almost none, and repeats up to 5 seconds of alerts per crash.
+3. Fixed name with slow work loses the alert it was handling in more than a third of crashes.
+4. Commit after loses none and repeats at most one per crash.
+5. Burst Relay loses none. It repeats at most one per crash before dropping repeated ids, and none after.
