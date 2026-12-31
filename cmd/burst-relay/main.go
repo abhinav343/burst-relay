@@ -177,8 +177,9 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer leave()
 		return dl.Run(ctx, news)
 	})
+	source := ""
 	if cfg.ClientID != "" {
-		source := cfg.Domain
+		source = cfg.Domain
 		if len(cfg.Brokers) > 0 {
 			source = "sim"
 		}
@@ -189,7 +190,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		log.Warn("GCN_CLIENT_ID is not set: serving stored alerts only")
 	}
 
-	a := &api.Server{Store: db, Hub: hub, Deliver: dl, Line: line, Log: log, Token: cfg.Token, AllowPrivate: cfg.AllowPrivate, Version: version(), Pages: web.Files}
+	a := &api.Server{Store: db, Hub: hub, Deliver: dl, Line: line, Log: log, Token: cfg.Token, AllowPrivate: cfg.AllowPrivate, Version: version(), Source: source, Pages: web.Files}
 	hs := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		BaseContext: func(net.Listener) context.Context { return ctx }} // ends live streams when we stop
 	gs, closeStreams := rpc.New(&rpc.Server{Store: db, Hub: hub, Line: line, Log: log, Version: version()})

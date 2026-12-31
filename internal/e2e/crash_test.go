@@ -100,7 +100,7 @@ func tail(s string) string { return s[max(0, len(s)-2500):] }
 // whole checks the promise: every alert arrived, and stored exactly once.
 func (x *system) whole(maxRepeats int) {
 	x.Helper()
-	x.until("every alert at the receiver", 90*time.Second, func() bool { return x.recv.Tally().Events == x.sent })
+	x.until("every alert at the receiver", 30*time.Second, func() bool { return x.recv.Tally().Events == x.sent })
 	x.until("nothing left to deliver", 60*time.Second, func() bool { m, err := x.relay.Status(); return err == nil && m["deliveries_waiting"] == 0.0 })
 	m, _ := x.relay.Status()
 	if m["notices"] != float64(x.sent) || m["deliveries_done"] != float64(x.sent) || m["deliveries_dead"] != 0.0 {

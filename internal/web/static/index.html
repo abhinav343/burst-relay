@@ -1,1 +1,102 @@
-<!doctype html><title>Burst Relay</title>
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Burst Relay</title>
+<meta name="description" content="Alerts from NASA's General Coordinates Network, stored and passed on.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script src="app.js" type="module"></script>
+</head>
+<body data-line="starting">
+<a class="skip" href="#alerts">Skip to the alerts</a>
+
+<header>
+  <div class="top">
+    <h1>Burst Relay</h1>
+    <nav><a href="#alerts">Alerts</a><a href="#send">Send them on</a></nav>
+  </div>
+  <p class="practice" id="practice" hidden>Practice alerts. They come from gcn-sim on this computer and every one is made up.</p>
+  <p class="word" id="word">Starting</p>
+  <p class="say" id="say" role="status">Connecting to the relay.</p>
+  <dl class="facts" id="facts"></dl>
+</header>
+
+<main>
+<section class="sky" aria-labelledby="sky-h">
+  <h2 id="sky-h">Where they were</h2>
+  <p id="sky-say"></p>
+  <div class="map"><svg id="map" viewBox="-298 -154 596 308" role="group" aria-label="Map of the whole sky with one mark for each event"></svg><div id="tip" hidden></div></div>
+  <p class="key"><span><i class="k-dot"></i> event</span><span><i class="k-x"></i> taken back</span><span><i class="k-ring"></i> could be anywhere in here</span><span><i class="k-line"></i> the Milky Way</span></p>
+</section>
+
+<section class="alerts" id="alerts" aria-labelledby="alerts-h">
+  <h2 id="alerts-h">Alerts</h2>
+  <form class="find" id="find">
+    <label>Search <input name="q" type="search" placeholder="GRB 261231A" autocomplete="off"></label>
+    <label>Kind <select name="kind"><option value="">all</option></select></label>
+    <label class="tick"><input name="tests" type="checkbox"> hide tests</label>
+  </form>
+  <p id="none" hidden></p>
+  <table>
+    <thead><tr><th scope="col">Received, UTC</th><th scope="col">Alert</th><th scope="col">Type</th><th scope="col">Position</th><th scope="col">Within</th></tr></thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <button type="button" id="older" hidden>Show older alerts</button>
+</section>
+
+<section class="send" id="send" aria-labelledby="send-h">
+  <h2 id="send-h">Send them on</h2>
+  <form id="token-form">
+    <p>Enter the relay's BURST_TOKEN to manage where alerts are sent. This tab forgets it when you close it.</p>
+    <label>Token <input name="token" type="password" autocomplete="off" required></label>
+    <button>Open</button>
+    <p class="wrong" id="token-wrong" role="alert"></p>
+  </form>
+  <div id="manage" hidden>
+    <div class="bar"><button type="button" id="new-sub">Add a receiver</button><button type="button" class="quiet" id="lock">Forget the token</button></div>
+    <div id="secret" role="status"></div>
+    <form id="sub-form" hidden novalidate>
+      <h3 id="sub-form-h">Add a receiver</h3>
+      <div class="pair">
+        <label>Name <input name="name" maxlength="100" required></label>
+        <label>Address <input name="url" type="url" placeholder="https://example.com/hook" required></label>
+      </div>
+      <p>Everything below is optional. With nothing filled in, the receiver gets every alert that is not a test.</p>
+      <fieldset><legend>Kinds</legend><div class="ticks" id="f-kinds"></div></fieldset>
+      <fieldset><legend>Types</legend><div class="ticks" id="f-types"></div></fieldset>
+      <div class="pair">
+        <label>Missions, with commas <input name="missions" placeholder="Fermi, Swift"></label>
+        <label>Error radius at most, degrees <input name="max_error_deg" inputmode="decimal"></label>
+        <label>False alarms a year at most <input name="far_year" inputmode="decimal"></label>
+        <label>Not older than, seconds <input name="max_age_seconds" inputmode="decimal"></label>
+      </div>
+      <fieldset><legend>Near a place on the sky</legend><div class="pair three">
+        <label>Right ascension, degrees <input name="near_ra" inputmode="decimal"></label>
+        <label>Declination, degrees <input name="near_dec" inputmode="decimal"></label>
+        <label>Within, degrees <input name="near_radius_deg" inputmode="decimal"></label></div></fieldset>
+      <fieldset><legend>In the dark sky above a telescope</legend><div class="pair three">
+        <label>Latitude, degrees <input name="visible_lat" inputmode="decimal"></label>
+        <label>Longitude, east positive <input name="visible_lon" inputmode="decimal"></label>
+        <label>Height above the horizon, degrees <input name="visible_min_alt_deg" inputmode="decimal" placeholder="30"></label>
+        <label>Sun below, degrees <input name="visible_max_sun_deg" inputmode="decimal" placeholder="-12"></label>
+        <label>Within the next hours <input name="visible_within_hours" inputmode="decimal" placeholder="0"></label></div></fieldset>
+      <label class="tick"><input name="include_tests" type="checkbox"> send tests too</label>
+      <p>Updates and retractions of an alert that was sent always follow it, whatever you choose here.</p>
+      <div class="bar"><button>Save</button><button type="button" id="try">Try it on the last 200 alerts</button><button type="button" class="quiet" id="cancel">Cancel</button></div>
+      <p class="wrong" id="sub-wrong" role="alert"></p>
+      <div id="tried" role="status"></div>
+    </form>
+    <div id="subs"></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Alerts come from NASA's <a href="https://gcn.nasa.gov">General Coordinates Network</a>. This page is not made or checked by NASA.</p>
+  <p id="version"></p>
+</footer>
+</body>
+</html>

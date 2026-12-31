@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/rand"
 	"encoding/hex"
+	"errors"
 	"net/url"
 	"os"
 	"testing"
@@ -21,29 +22,43 @@ func URL(t testing.TB) string {
 	if base == "" {
 		t.Skip("TEST_DATABASE_URL is not set")
 	}
+	u, drop, err := New(base)
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(func() {
+		if err := drop(); err != nil {
+			t.Error(err)
+		}
+	})
+	return u
+}
+
+// New does the same outside a test.
+func New(base string) (address string, drop func() error, err error) {
+	if base == "" {
+		return "", nil, errors.New("TEST_DATABASE_URL is not set")
+	}
 	b := make([]byte, 6)
 	rand.Read(b)
 	name := "t_" + hex.EncodeToString(b)
-	run := func(sql string) {
+	run := func(sql string) error {
 		ctx, cancel := context.WithTimeout(context.Background(), 20*time.Second)
 		defer cancel()
 		c, err := pgx.Connect(ctx, base)
 		if err != nil {
-			t.Fatalf("connect: %v", err)
+			return err
 		}
 		defer c.Close(ctx)
-		if _, err := c.Exec(ctx, sql); err != nil {
-			t.Fatalf("%s: %v", sql, err)
-		}
+		_, err = c.Exec(ctx, sql)
+		return err
 	}
-	run(`CREATE SCHEMA ` + name)
-	t.Cleanup(func() { run(`DROP SCHEMA ` + name + ` CASCADE`) })
 	u, err := url.Parse(base)
 	if err != nil {
-		t.Fatal(err)
+		return "", nil, err
 	}
 	q := u.Query()
 	q.Set("search_path", name)
 	u.RawQuery = q.Encode()
-	return u.String()
+	return u.String(), func() error { return run(`DROP SCHEMA ` + name + ` CASCADE`) }, run(`CREATE SCHEMA ` + name)
 }

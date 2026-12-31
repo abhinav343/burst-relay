@@ -34,6 +34,7 @@ type Server struct {
 	Token        string // empty means nobody can manage subscriptions
 	AllowPrivate bool
 	Version      string
+	Source       string // where alerts come from: a GCN domain, "sim", or empty
 	Pages        fs.FS
 	Idle         time.Duration // for the live stream; default 15 s
 
@@ -187,6 +188,7 @@ func pathID(r *http.Request, name string) (int64, error) {
 // StatusReply is what /v1/status says.
 type StatusReply struct {
 	Version string        `json:"version"`
+	Source  string        `json:"source"`
 	Up      int64         `json:"up_seconds"`
 	Now     time.Time     `json:"now"`
 	Line    ingest.Status `json:"gcn"`
@@ -199,7 +201,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return reply(w, 200, StatusReply{s.Version, int64(time.Since(s.start).Seconds()), now, s.Line(), c})
+	return reply(w, 200, StatusReply{s.Version, s.Source, int64(time.Since(s.start).Seconds()), now, s.Line(), c})
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) error {

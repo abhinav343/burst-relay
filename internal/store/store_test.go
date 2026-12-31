@@ -181,6 +181,29 @@ func TestClaimKeepsOrderWithinAnEvent(t *testing.T) {
 	}
 }
 
+func TestLateSenderCannotUndoANewerTry(t *testing.T) {
+	s := open(t)
+	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil)}, t0))
+	older := claim(t, s, sub, t0)
+	newer := claim(t, s, sub, t0.Add(31*time.Second)) // the first lease has run out
+	if len(older) != 1 || len(newer) != 1 {
+		t.Fatal(older, newer)
+	}
+	fail := Result{State: "dead", Status: 500}
+	state := func() string { return must[[]Delivery](t)(s.Deliveries(ctx, sub.ID, "", 10))[0].State }
+	// The older one gives up while the newer one is still trying.
+	if err := s.Finish(ctx, sub.ID, older[0], fail, t0.Add(32*time.Second)); err != nil || state() != "pending" {
+		t.Fatal("the older try ended the newer one:", err, state())
+	}
+	if err := s.Finish(ctx, sub.ID, newer[0], Result{State: "done", Status: 200}, t0.Add(33*time.Second)); err != nil {
+		t.Fatal(err)
+	}
+	if err := s.Finish(ctx, sub.ID, older[0], fail, t0.Add(34*time.Second)); err != nil || state() != "done" {
+		t.Fatal("a late failure undid a success:", err, state())
+	}
+}
+
 func TestARestartedRelayTakesItsWorkBack(t *testing.T) {
 	s := open(t)
 	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
