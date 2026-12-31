@@ -1,0 +1,186 @@
+// Package gcn reads alerts from NASA's General Coordinates Network.
+//
+//	c, err := gcn.New(gcn.Config{ClientID: id, ClientSecret: secret, Group: "my-telescope"})
+//	for {
+//		msgs, err := c.Poll(ctx, 100)
+//		// deal with msgs, then:
+//		c.Commit(ctx, msgs)
+//	}
+//
+// You need a free client ID and secret from https://gcn.nasa.gov/quickstart.
+//
+// Nothing counts as read until Commit. If the program stops first, the same
+// alerts come again, so an alert can arrive twice but is not skipped.
+package gcn
+
+import (
+	"context"
+	"crypto/tls"
+	"errors"
+	"fmt"
+	"slices"
+	"strings"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kerr"
+	"github.com/twmb/franz-go/pkg/kgo"
+	"github.com/twmb/franz-go/pkg/sasl/oauth"
+)
+
+// Config says who you are and what you want to read.
+type Config struct {
+	ClientID     string
+	ClientSecret string
+	// Group is the name NASA remembers your place under. Keep it the same
+	// between runs. With a new name each time, everything sent while you were
+	// away is missed or read again.
+	Group string
+	// Topics to read. Empty means DefaultTopics.
+	Topics []string
+	// Domain is gcn.nasa.gov, or test.gcn.nasa.gov for NASA's test system.
+	Domain string
+	// OnlyNew skips what NASA still holds from the past few days when the
+	// group is used for the first time.
+	OnlyNew bool
+
+	// The rest is for testing against a broker that is not NASA's.
+	Brokers  []string // default kafka.<Domain>:9092
+	TokenURL string   // default https://auth.<Domain>/oauth2/token
+	Insecure bool     // no TLS
+	Options  []kgo.Opt
+}
+
+// Message is one alert as NASA sent it.
+type Message struct {
+	Topic     string
+	Partition int32
+	Offset    int64
+	Time      time.Time
+	Value     []byte
+	rec       *kgo.Record
+}
+
+// Client reads alerts. Use it from one goroutine.
+type Client struct {
+	kc     *kgo.Client
+	Tokens *TokenSource
+}
+
+func (c *Config) fill() error {
+	var missing []string
+	for _, x := range []struct{ name, v string }{{"ClientID", c.ClientID}, {"ClientSecret", c.ClientSecret}, {"Group", c.Group}} {
+		if strings.TrimSpace(x.v) == "" {
+			missing = append(missing, x.name)
+		}
+	}
+	if len(missing) > 0 {
+		return fmt.Errorf("gcn: %s missing", strings.Join(missing, ", "))
+	}
+	if c.Domain == "" {
+		c.Domain = "gcn.nasa.gov"
+	}
+	if len(c.Topics) == 0 {
+		c.Topics = DefaultTopics
+	}
+	if len(c.Brokers) == 0 {
+		c.Brokers = []string{"kafka." + c.Domain + ":9092"}
+	}
+	if c.TokenURL == "" {
+		c.TokenURL = "https://auth." + c.Domain + "/oauth2/token"
+	}
+	return nil
+}
+
+// New makes a client. It does not connect until the first Poll or Ping.
+func New(c Config) (*Client, error) {
+	if err := c.fill(); err != nil {
+		return nil, err
+	}
+	ts := &TokenSource{URL: c.TokenURL, ClientID: c.ClientID, ClientSecret: c.ClientSecret}
+	start := kgo.NewOffset().AtStart()
+	if c.OnlyNew {
+		start = kgo.NewOffset().AtEnd()
+	}
+	opts := []kgo.Opt{
+		kgo.SeedBrokers(c.Brokers...),
+		kgo.ClientID("burst-relay"),
+		kgo.SASL(oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
+			t, err := ts.Token(ctx)
+			return oauth.Auth{Token: t}, err
+		})),
+		kgo.ConsumerGroup(c.Group),
+		kgo.ConsumeTopics(slices.Compact(slices.Sorted(slices.Values(c.Topics)))...),
+		kgo.ConsumeResetOffset(start),
+		kgo.DisableAutoCommit(),
+		// Keep our topics while we work on what we polled, so that nobody
+		// else in the group is given the same alerts meanwhile.
+		kgo.BlockRebalanceOnPoll(),
+		// A sky map can make one alert several megabytes long.
+		kgo.FetchMaxBytes(32 << 20),
+		kgo.FetchMaxPartitionBytes(16 << 20),
+	}
+	if !c.Insecure {
+		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))
+	}
+	kc, err := kgo.NewClient(append(opts, c.Options...)...)
+	if err != nil {
+		return nil, fmt.Errorf("gcn: %w", err)
+	}
+	return &Client{kc: kc, Tokens: ts}, nil
+}
+
+// Ping checks that NASA's broker answers and accepts the sign-in.
+func (c *Client) Ping(ctx context.Context) error { return c.kc.Ping(ctx) }
+
+// Poll waits for alerts and returns at most max of them. Problems with single
+// topics come back as an error next to whatever was read from the others.
+func (c *Client) Poll(ctx context.Context, max int) ([]Message, error) {
+	f := c.kc.PollRecords(ctx, max)
+	var errs []error
+	f.EachError(func(topic string, _ int32, err error) {
+		if errors.Is(err, context.Canceled) || errors.Is(err, context.DeadlineExceeded) {
+			return
+		}
+		if topic != "" {
+			err = &TopicError{topic, err}
+		}
+		errs = append(errs, err)
+	})
+	out := make([]Message, 0, f.NumRecords())
+	f.EachRecord(func(r *kgo.Record) {
+		out = append(out, Message{Topic: r.Topic, Partition: r.Partition, Offset: r.Offset, Time: r.Timestamp, Value: r.Value, rec: r})
+	})
+	return out, errors.Join(errs...)
+}
+
+// TopicError is a problem with one topic only.
+type TopicError struct {
+	Topic string
+	Err   error
+}
+
+func (e *TopicError) Error() string {
+	if errors.Is(e.Err, kerr.TopicAuthorizationFailed) {
+		return e.Topic + ": your credentials do not cover this topic"
+	}
+	return e.Topic + ": " + e.Err.Error()
+}
+func (e *TopicError) Unwrap() error { return e.Err }
+
+// Commit tells NASA these alerts have been dealt with.
+func (c *Client) Commit(ctx context.Context, msgs []Message) error {
+	recs := make([]*kgo.Record, 0, len(msgs))
+	for _, m := range msgs {
+		if m.rec != nil {
+			recs = append(recs, m.rec)
+		}
+	}
+	return c.kc.CommitRecords(ctx, recs...)
+}
+
+// Release lets another member of the group take over some topics. Call it once
+// everything from the last Poll has been dealt with.
+func (c *Client) Release() { c.kc.AllowRebalance() }
+
+// Close leaves the group. Alerts that were not committed will come again.
+func (c *Client) Close() { c.kc.CloseAllowingRebalance() }

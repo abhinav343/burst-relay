@@ -161,6 +161,7 @@ func (s *Store) Claim(ctx context.Context, subID string, max int, now time.Time,
 		WITH due AS (
 			SELECT d.id FROM deliveries d
 			WHERE d.subscription_id = $1 AND d.state = 'pending' AND d.next_at <= $2 AND d.leased_until <= $2
+			  AND EXISTS (SELECT 1 FROM subscriptions WHERE id = $1 AND active)
 			  AND NOT EXISTS (SELECT 1 FROM deliveries e WHERE e.subscription_id = $1 AND e.event_key = d.event_key
 				AND e.event_key <> '' AND e.state = 'pending' AND e.id < d.id)
 			ORDER BY d.id LIMIT $3 FOR UPDATE SKIP LOCKED
