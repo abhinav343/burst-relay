@@ -99,6 +99,10 @@ func (s *Store) Save(ctx context.Context, in []Incoming, now time.Time) (int, er
 	return total, nil
 }
 
+// IsBadValue reports whether PostgreSQL refused a value, such as text with a
+// zero byte in it.
+func IsBadValue(err error) bool { return isDataError(err) }
+
 func isDataError(err error) bool {
 	var pe *pgconn.PgError
 	return errors.As(err, &pe) && strings.HasPrefix(pe.Code, "22")

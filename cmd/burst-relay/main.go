@@ -1,0 +1,198 @@
+// Burst-relay reads alerts from NASA's General Coordinates Network, stores
+// every one of them, and passes them on by webhook, gRPC and web page.
+//
+//	burst-relay          run the service
+//	burst-relay check    try the GCN sign-in and list which topics can be read
+package main
+
+import (
+	"context"
+	"errors"
+	"flag"
+	"fmt"
+	"log/slog"
+	"net"
+	"net/http"
+	"os"
+	"os/signal"
+	"runtime/debug"
+	"strings"
+	"sync"
+	"syscall"
+	"time"
+
+	"github.com/twmb/franz-go/pkg/kerr"
+
+	"github.com/abhinav343/burst-relay/gcn"
+	"github.com/abhinav343/burst-relay/internal/api"
+	"github.com/abhinav343/burst-relay/internal/config"
+	"github.com/abhinav343/burst-relay/internal/deliver"
+	"github.com/abhinav343/burst-relay/internal/ingest"
+	"github.com/abhinav343/burst-relay/internal/rpc"
+	"github.com/abhinav343/burst-relay/internal/store"
+	"github.com/abhinav343/burst-relay/internal/watch"
+	"github.com/abhinav343/burst-relay/internal/web"
+)
+
+func version() string {
+	if i, ok := debug.ReadBuildInfo(); ok {
+		for _, s := range i.Settings {
+			if s.Key == "vcs.revision" && len(s.Value) >= 7 {
+				return s.Value[:7]
+			}
+		}
+	}
+	return "dev"
+}
+
+func main() {
+	file := flag.String("env", ".env", "file with NAME=value settings")
+	flag.Parse()
+	log := slog.New(slog.NewTextHandler(os.Stderr, nil))
+	if err := config.LoadFile(*file); err != nil {
+		fmt.Fprintln(os.Stderr, err)
+		os.Exit(2)
+	}
+	cfg, err := config.FromEnv()
+	if err != nil && flag.Arg(0) != "check" {
+		fmt.Fprintf(os.Stderr, "These settings need attention:\n%v\n", err)
+		os.Exit(2)
+	}
+	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt, syscall.SIGTERM)
+	defer stop()
+	switch flag.Arg(0) {
+	case "":
+		err = run(ctx, cfg, log)
+	case "check":
+		err = check(ctx, cfg)
+	default:
+		fmt.Fprintf(os.Stderr, "unknown command %q\n", flag.Arg(0))
+		os.Exit(2)
+	}
+	if err != nil && !errors.Is(err, context.Canceled) {
+		fmt.Fprintln(os.Stderr, "stopped:", err)
+		os.Exit(1)
+	}
+}
+
+func client(cfg config.Config) gcn.Config {
+	return gcn.Config{ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Group: cfg.Group, Topics: cfg.Topics, Domain: cfg.Domain,
+		OnlyNew: cfg.OnlyNew, Brokers: cfg.Brokers, TokenURL: cfg.TokenURL, Insecure: cfg.Insecure}
+}
+
+func check(ctx context.Context, cfg config.Config) error {
+	cc := client(cfg)
+	cc.Group += "-check" // do not disturb a relay that is running
+	c, err := gcn.New(cc)
+	if err != nil {
+		return err
+	}
+	defer c.Close()
+	ctx, cancel := context.WithTimeout(ctx, 45*time.Second)
+	defer cancel()
+	if err := c.Ping(ctx); err != nil {
+		return err
+	}
+	where := cfg.Domain
+	if len(cfg.Brokers) > 0 {
+		where = strings.Join(cfg.Brokers, ", ")
+	}
+	fmt.Println("Signed in to", where)
+	topics := cfg.Topics
+	if len(topics) == 0 {
+		topics = gcn.DefaultTopics
+	}
+	res, err := c.Check(ctx, topics)
+	if err != nil {
+		return err
+	}
+	for _, t := range topics {
+		switch err := res[t]; {
+		case err == nil:
+			fmt.Println("  yes      ", t)
+		case errors.Is(err, kerr.UnknownTopicOrPartition):
+			fmt.Println("  no alerts", t, "(none in the last few days)")
+		default:
+			fmt.Println("  problem  ", t, err)
+		}
+	}
+	return nil
+}
+
+func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
+	db, err := store.Open(octx, cfg.DatabaseURL)
+	cancel()
+	if err != nil {
+		return err
+	}
+	defer db.Close()
+
+	hub := &watch.Hub{}
+	dl := &deliver.Deliverer{Store: db, Log: log, AllowPrivate: cfg.AllowPrivate}
+	line := func() ingest.Status { return ingest.Status{Line: ingest.Off} }
+
+	// Everything below stops when one part fails or the program is told to.
+	ctx, stop := context.WithCancelCause(ctx)
+	defer stop(nil)
+	var wg sync.WaitGroup
+	part := func(name string, f func() error) {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			if err := f(); err != nil && ctx.Err() == nil {
+				stop(fmt.Errorf("%s: %w", name, err))
+			}
+		}()
+	}
+
+	part("announcements", func() error { return hub.Run(ctx, db, log) })
+	part("webhooks", func() error {
+		news, leave := hub.Join()
+		defer leave()
+		return dl.Run(ctx, news)
+	})
+	if cfg.ClientID != "" {
+		source := cfg.Domain
+		if len(cfg.Brokers) > 0 {
+			source = "sim"
+		}
+		in := &ingest.Ingester{Source: source, Store: db, Log: log, Open: func() (ingest.Reader, error) { return gcn.New(client(cfg)) }}
+		line = in.Status
+		part("GCN", func() error { return in.Run(ctx) })
+	} else {
+		log.Warn("GCN_CLIENT_ID is not set: serving stored alerts only")
+	}
+
+	hl, err := net.Listen("tcp", cfg.HTTPAddr)
+	if err != nil {
+		stop(err)
+		wg.Wait()
+		return err
+	}
+	gl, err := net.Listen("tcp", cfg.GRPCAddr)
+	if err != nil {
+		hl.Close()
+		stop(err)
+		wg.Wait()
+		return err
+	}
+	a := &api.Server{Store: db, Hub: hub, Deliver: dl, Line: line, Log: log, Token: cfg.Token, AllowPrivate: cfg.AllowPrivate, Version: version(), Pages: web.Files}
+	hs := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
+		BaseContext: func(net.Listener) context.Context { return ctx }} // ends live streams when we stop
+	gs, closeStreams := rpc.New(&rpc.Server{Store: db, Hub: hub, Line: line, Log: log, Version: version()})
+	part("HTTP", func() error { return hs.Serve(hl) })
+	part("gRPC", func() error { return gs.Serve(gl) })
+	log.Info("burst-relay is running", "page", "http://"+hl.Addr().String(), "grpc", gl.Addr().String(), "version", version())
+
+	<-ctx.Done()
+	log.Info("stopping")
+	closeStreams()
+	sctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	go func() { <-sctx.Done(); gs.Stop() }()
+	hs.Shutdown(sctx)
+	gs.GracefulStop()
+	wg.Wait()
+	return context.Cause(ctx)
+}

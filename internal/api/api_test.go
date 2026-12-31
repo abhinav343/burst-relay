@@ -1,0 +1,281 @@
+package api
+
+import (
+	"bufio"
+	"context"
+	"encoding/json"
+	"fmt"
+	"io"
+	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+
+	"github.com/abhinav343/burst-relay/internal/deliver"
+	"github.com/abhinav343/burst-relay/internal/ingest"
+	"github.com/abhinav343/burst-relay/internal/pgtest"
+	"github.com/abhinav343/burst-relay/internal/store"
+	"github.com/abhinav343/burst-relay/internal/watch"
+	"github.com/abhinav343/burst-relay/internal/web"
+	"github.com/abhinav343/burst-relay/notice"
+)
+
+const token = "a-long-enough-token"
+
+type rig struct {
+	*testing.T
+	s   *Server
+	url string
+	n   int64
+}
+
+func newRig(t *testing.T) *rig {
+	t.Helper()
+	t.Parallel()
+	db, err := store.Open(context.Background(), pgtest.URL(t))
+	if err != nil {
+		t.Fatal(err)
+	}
+	t.Cleanup(db.Close)
+	log := slog.New(slog.NewTextHandler(io.Discard, nil))
+	s := &Server{Store: db, Hub: &watch.Hub{}, Log: log, Token: token, AllowPrivate: true, Version: "test", Pages: web.Files,
+		Deliver: &deliver.Deliverer{Store: db, Log: log, AllowPrivate: true}, Line: func() ingest.Status { return ingest.Status{Line: ingest.Live} }}
+	h := httptest.NewServer(s.Handler())
+	t.Cleanup(h.Close)
+	return &rig{T: t, s: s, url: h.URL}
+}
+
+func (r *rig) call(method, path, body, tok string) (int, map[string]any, http.Header) {
+	r.Helper()
+	req, _ := http.NewRequest(method, r.url+path, strings.NewReader(body))
+	if tok != "" {
+		req.Header.Set("Authorization", "Bearer "+tok)
+	}
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		r.Fatal(err)
+	}
+	defer resp.Body.Close()
+	b, _ := io.ReadAll(resp.Body)
+	var m map[string]any
+	json.Unmarshal(b, &m)
+	if m == nil {
+		m = map[string]any{"text": string(b)}
+	}
+	return resp.StatusCode, m, resp.Header
+}
+
+func (r *rig) add(event, raw string) {
+	r.Helper()
+	r.n++
+	_, err := r.s.Store.Save(context.Background(), []store.Incoming{{Topic: "t", Offset: r.n, Raw: []byte(raw),
+		Notice: notice.Notice{Mission: "Fermi", Kind: "burst", EventKey: event, AlertType: "initial", Title: event}}}, time.Now().UTC())
+	if err != nil {
+		r.Fatal(err)
+	}
+	r.s.Hub.Tell()
+}
+
+func TestSubscriptionsNeedTheToken(t *testing.T) {
+	r := newRig(t)
+	paths := []string{"GET /v1/subscriptions", "POST /v1/subscriptions", "GET /v1/subscriptions/x", "PATCH /v1/subscriptions/x", "DELETE /v1/subscriptions/x",
+		"POST /v1/subscriptions/x/secret", "POST /v1/subscriptions/x/test", "GET /v1/subscriptions/x/deliveries", "GET /v1/deliveries/1/tries", "POST /v1/deliveries/1/again"}
+	for _, p := range paths {
+		method, path, _ := strings.Cut(p, " ")
+		for _, tok := range []string{"", "wrong", token + "x"} {
+			if code, _, _ := r.call(method, path, "{}", tok); code != 401 {
+				t.Errorf("%s with %q: %d", p, tok, code)
+			}
+		}
+	}
+	r.s.Token = ""
+	h := httptest.NewServer(r.s.Handler())
+	defer h.Close()
+	r.url = h.URL
+	if code, _, _ := r.call("GET", "/v1/subscriptions", "", ""); code != 403 {
+		t.Errorf("no token set should mean nobody gets in, got %d", code)
+	}
+}
+
+func TestSubscriptionFromStartToEnd(t *testing.T) {
+	r := newRig(t)
+	got := make(chan string, 9)
+	hook := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) { got <- q.Header.Get("webhook-signature") }))
+	defer hook.Close()
+	code, m, h := r.call("POST", "/v1/subscriptions", `{"name":" dome ","url":"`+hook.URL+`","filter":{"max_error_deg":1}}`, token)
+	if code != 201 || m["name"] != "dome" || !strings.HasPrefix(m["secret"].(string), "whsec_") {
+		t.Fatal(code, m)
+	}
+	path := h.Get("Location")
+	if _, m, _ = r.call("GET", path, "", token); m["secret"] != nil || m["active"] != true {
+		t.Fatalf("the secret must be shown once only: %v", m)
+	}
+	if code, m, _ = r.call("POST", path+"/test", "", token); code != 200 || m["ok"] != true || !strings.HasPrefix(<-got, "v1,") {
+		t.Fatal(code, m)
+	}
+	if code, m, _ = r.call("PATCH", path, `{"active":false,"filter":{}}`, token); code != 200 || m["active"] != false || m["paused_reason"] != "paused by hand" {
+		t.Fatal(code, m)
+	}
+	if code, m, _ = r.call("POST", path+"/secret", "", token); code != 200 || m["secret"] == nil {
+		t.Fatal(code, m)
+	}
+	r.call("PATCH", path, `{"active":true}`, token)
+	r.add("e:1", "x")
+	_, m, _ = r.call("GET", path+"/deliveries?state=pending", "", token)
+	l := m["deliveries"].([]any)
+	if len(l) != 1 {
+		t.Fatal(m)
+	}
+	id := l[0].(map[string]any)["id"]
+	if code, _, _ = r.call("POST", fmt.Sprintf("/v1/deliveries/%v/again", id), "", token); code != 202 {
+		t.Fatal(code)
+	}
+	if code, m, _ = r.call("GET", fmt.Sprintf("/v1/deliveries/%v/tries", id), "", token); code != 200 {
+		t.Fatal(code, m)
+	}
+	if code, _, _ = r.call("DELETE", path, "", token); code != 204 {
+		t.Fatal(code)
+	}
+	if code, _, _ = r.call("GET", path, "", token); code != 404 {
+		t.Fatal(code)
+	}
+}
+
+func TestBadRequests(t *testing.T) {
+	r := newRig(t)
+	r.s.AllowPrivate = false
+	sub := func(s string) string { return `{"name":"a","url":"https://example.com"` + s + `}` }
+	for _, c := range []struct {
+		method, path, body string
+		want               int
+		say                string
+	}{
+		{"POST", "/v1/subscriptions", `{`, 400, "not understood"},
+		{"POST", "/v1/subscriptions", `{"name":"a"}`, 400, "url are needed"},
+		{"POST", "/v1/subscriptions", `{"name":" ","url":"https://example.com"}`, 400, "name must be"},
+		{"POST", "/v1/subscriptions", `{"name":"a","url":"http://example.com"}`, 400, "https"},
+		{"POST", "/v1/subscriptions", `{"name":"a","url":"https://127.0.0.1"}`, 400, "private"},
+		{"POST", "/v1/subscriptions", sub(`,"filter":{"max_eror_deg":1}`), 400, "max_eror_deg"},
+		{"POST", "/v1/subscriptions", sub(`,"filter":{"max_error_deg":-1}`), 400, "above zero"},
+		{"POST", "/v1/subscriptions", sub(`,"filter":{"kinds":["bursts"]}`), 400, "unknown kind"},
+		{"POST", "/v1/subscriptions", sub(``) + `{}`, 400, "after its end"},
+		{"POST", "/v1/subscriptions", `{"name":"` + strings.Repeat("a", 70000) + `"}`, 413, "too long"},
+		{"PATCH", "/v1/subscriptions/nope", `{"name":"b"}`, 404, "not found"},
+		{"PATCH", "/v1/subscriptions/nope", `{}`, 400, "nothing to change"},
+		{"GET", "/v1/subscriptions/nope/deliveries", ``, 404, "not found"},
+		{"POST", "/v1/deliveries/0/again", ``, 400, "above zero"},
+		{"POST", "/v1/deliveries/99/again", ``, 404, "not found"},
+		{"GET", "/v1/notices?before=x", ``, 400, "whole number"},
+		{"GET", "/v1/notices?limit=501", ``, 400, "at most 500"},
+		{"GET", "/v1/notices?q=%00", ``, 400, "zero byte"},
+		{"GET", "/v1/notices?q=%ff", ``, 400, "cannot be used"},
+		{"GET", "/v1/notices/abc", ``, 400, "whole number"},
+		{"GET", "/v1/notices/12", ``, 404, "not found"},
+		{"GET", "/v1/notices/12/raw", ``, 404, "not found"},
+		{"GET", "/v1/live?after=-1", ``, 400, "whole number"},
+		{"GET", "/v1/nothing", ``, 404, "no such address"},
+		{"POST", "/v1/filters/check", `{"visible":{"lat":100}}`, 400, "lat must be"},
+	} {
+		code, m, _ := r.call(c.method, c.path, c.body, token)
+		if code != c.want || !strings.Contains(fmt.Sprint(m["error"]), c.say) {
+			t.Errorf("%s %s %.60s: %d %v", c.method, c.path, c.body, code, m)
+		}
+	}
+}
+
+func TestRawIsNeverServedAsAPage(t *testing.T) {
+	r := newRig(t)
+	r.add("e:1", `<html xmlns="http://www.w3.org/1999/xhtml"><script>alert(1)</script></html>`)
+	code, m, h := r.call("GET", "/v1/notices/1/raw", "", "")
+	if code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/plain") || h.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(m["text"].(string), "alert(1)") {
+		t.Fatal(code, m, h)
+	}
+}
+
+func TestListAndStatus(t *testing.T) {
+	r := newRig(t)
+	for i := range 5 {
+		r.add(fmt.Sprintf("e:%d", i), "x")
+	}
+	first := func(path string) (int, float64) {
+		_, m, _ := r.call("GET", path, "", "")
+		l := m["notices"].([]any)
+		if len(l) == 0 {
+			return 0, 0
+		}
+		return len(l), l[0].(map[string]any)["seq"].(float64)
+	}
+	if n, seq := first("/v1/notices?limit=2"); n != 2 || seq != 5 {
+		t.Error(n, seq)
+	}
+	if n, seq := first("/v1/notices?after=2"); n != 3 || seq != 3 {
+		t.Error(n, seq)
+	}
+	if n, _ := first("/v1/notices?event=e:1"); n != 1 {
+		t.Error(n)
+	}
+	if n, _ := first("/v1/notices?q=nothing"); n != 0 {
+		t.Error(n)
+	}
+	if _, m, _ := r.call("GET", "/v1/status", "", ""); m["notices"] != 5.0 || m["gcn"].(map[string]any)["line"] != "live" {
+		t.Error(m)
+	}
+	if _, m, _ := r.call("GET", "/metrics", "", ""); !strings.Contains(m["text"].(string), "\nburst_relay_notices 5\n") {
+		t.Error(m)
+	}
+	if code, _, _ := r.call("GET", "/readyz", "", ""); code != 200 {
+		t.Error(code)
+	}
+	r.s.Line = func() ingest.Status { return ingest.Status{Line: ingest.Silent} }
+	if code, m, _ := r.call("GET", "/readyz", "", ""); code != 503 || !strings.Contains(m["error"].(string), "silent") {
+		t.Error(code, m)
+	}
+}
+
+func TestFilterCheckGivesReasons(t *testing.T) {
+	r := newRig(t)
+	r.add("e:1", "x")
+	_, m, _ := r.call("POST", "/v1/filters/check", `{"missions":["Swift"]}`, "")
+	row := m["notices"].([]any)[0].(map[string]any)
+	if m["wanted"] != 0.0 || row["why"] != "mission" {
+		t.Fatal(m)
+	}
+}
+
+func TestLiveStreamCarriesOnWhereItStopped(t *testing.T) {
+	r := newRig(t)
+	r.add("e:1", "x")
+	r.add("e:2", "x")
+	ctx, cancel := context.WithTimeout(context.Background(), 10*time.Second)
+	defer cancel()
+	req, _ := http.NewRequestWithContext(ctx, "GET", r.url+"/v1/live", nil)
+	req.Header.Set("Last-Event-ID", "1")
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	sc := bufio.NewScanner(resp.Body)
+	id := func() string {
+		id := ""
+		for sc.Scan() {
+			if s, ok := strings.CutPrefix(sc.Text(), "id: "); ok {
+				id = s
+			}
+			if sc.Text() == "event: notice" {
+				return id
+			}
+		}
+		t.Fatal("stream ended")
+		return ""
+	}
+	if got := id(); got != "2" {
+		t.Fatal(got)
+	}
+	r.add("e:3", "x")
+	if got := id(); got != "3" {
+		t.Fatal(got)
+	}
+}

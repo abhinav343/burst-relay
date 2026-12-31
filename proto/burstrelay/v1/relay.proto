@@ -1,0 +1,127 @@
+syntax = "proto3";
+
+package burstrelay.v1;
+
+import "google/protobuf/timestamp.proto";
+
+option go_package = "github.com/abhinav343/burst-relay/internal/pb;pb";
+
+// Relay hands out alerts from NASA's General Coordinates Network.
+service RelayService {
+  // Watch sends stored alerts after after_seq, then stays open and sends new
+  // ones as they arrive. Keep the seq of the last alert you dealt with and
+  // pass it back after a break: nothing is skipped.
+  rpc Watch(WatchRequest) returns (stream WatchResponse);
+  // ListNotices searches stored alerts.
+  rpc ListNotices(ListNoticesRequest) returns (ListNoticesResponse);
+  // GetNotice gets one alert, with the bytes NASA sent if you ask for them.
+  rpc GetNotice(GetNoticeRequest) returns (GetNoticeResponse);
+  // GetStatus says how the connection to NASA is doing.
+  rpc GetStatus(GetStatusRequest) returns (GetStatusResponse);
+}
+
+message Notice {
+  int64 seq = 1;
+  string source = 2;
+  string topic = 3;
+  string format = 4;
+  string mission = 5;
+  string instrument = 6;
+  string kind = 7;
+  // The same for every alert about one event from one mission.
+  string event_key = 8;
+  string event_name = 9;
+  string alert_type = 10; // initial, subsequent, update or retraction
+  bool test = 11;
+  bool not_a_burst = 12;
+  string title = 13;
+  google.protobuf.Timestamp trigger_time = 14;
+  google.protobuf.Timestamp alert_time = 15;
+  google.protobuf.Timestamp received_at = 16;
+  optional double ra = 17;        // degrees, J2000
+  optional double dec = 18;       // degrees, J2000
+  optional double error_deg = 19;
+  optional double containment = 20;
+  optional double far_hz = 21;    // false alarms per second
+  bool has_skymap = 22;
+  string skymap_url = 23;
+  string parse_error = 24;        // not empty: the original is all there is
+}
+
+message Filter {
+  message Circle {
+    double ra = 1;
+    double dec = 2;
+    double radius_deg = 3;
+  }
+  message Site {
+    double lat = 1;
+    double lon = 2; // east is positive
+    double min_alt_deg = 3;
+    double max_sun_deg = 4;
+    double within_hours = 5;
+  }
+  repeated string missions = 1;
+  repeated string kinds = 2;
+  repeated string alert_types = 3;
+  bool include_tests = 4;
+  optional double max_error_deg = 5;
+  optional double max_far_hz = 6;
+  optional double max_age_seconds = 7;
+  Circle near = 8;
+  Site visible = 9;
+}
+
+message WatchRequest {
+  // Send alerts with a higher seq than this. 0 means from the first one.
+  int64 after_seq = 1;
+  // Skip everything stored so far and send only new alerts.
+  bool only_new = 2;
+  Filter filter = 3;
+}
+
+message WatchResponse {
+  // How far the relay has looked, also when nothing matched. Safe to keep.
+  int64 seq = 1;
+  // Missing in a message that only says the stream is still open.
+  Notice notice = 2;
+  // True when the alert does not fit the filter by itself but an earlier one
+  // about the same event did.
+  bool followed = 3;
+  // live, starting, silent or off.
+  string line = 4;
+}
+
+message ListNoticesRequest {
+  int64 before_seq = 1;
+  string event_key = 2;
+  string mission = 3;
+  string kind = 4;
+  string text = 5;
+  bool hide_tests = 6;
+  int32 limit = 7;
+}
+
+message ListNoticesResponse {
+  repeated Notice notices = 1; // newest first
+}
+
+message GetNoticeRequest {
+  int64 seq = 1;
+  bool raw = 2;
+}
+
+message GetNoticeResponse {
+  Notice notice = 1;
+  bytes raw = 2;
+}
+
+message GetStatusRequest {}
+
+message GetStatusResponse {
+  string line = 1;
+  google.protobuf.Timestamp last_heartbeat = 2;
+  int64 notices = 3;
+  int64 deliveries_waiting = 4;
+  string version = 5;
+}

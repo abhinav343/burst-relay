@@ -82,6 +82,9 @@ func (g *Ingester) Status() Status {
 	g.mu.Lock()
 	defer g.mu.Unlock()
 	s := g.st
+	if s.Line == "" {
+		s.Line = Starting
+	}
 	if len(g.st.TopicProblems) > 0 {
 		s.TopicProblems = make(map[string]string, len(g.st.TopicProblems))
 		for k, v := range g.st.TopicProblems {

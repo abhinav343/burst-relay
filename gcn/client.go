@@ -22,6 +22,7 @@ import (
 	"strings"
 	"time"
 
+	"github.com/twmb/franz-go/pkg/kadm"
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/oauth"
@@ -131,6 +132,26 @@ func New(c Config) (*Client, error) {
 
 // Ping checks that NASA's broker answers and accepts the sign-in.
 func (c *Client) Ping(ctx context.Context) error { return c.kc.Ping(ctx) }
+
+// Check asks the broker about each topic. A nil value means the topic can be
+// read; NASA only lists topics that had an alert in the last few days.
+func (c *Client) Check(ctx context.Context, topics []string) (map[string]error, error) {
+	l, err := kadm.NewClient(c.kc).ListTopics(ctx, topics...)
+	if err != nil {
+		return nil, fmt.Errorf("gcn: %w", err)
+	}
+	out := map[string]error{}
+	for _, t := range topics {
+		d, ok := l[t]
+		switch {
+		case !ok:
+			out[t] = kerr.UnknownTopicOrPartition
+		default:
+			out[t] = d.Err
+		}
+	}
+	return out, nil
+}
 
 // Poll waits for alerts and returns at most max of them. Problems with single
 // topics come back as an error next to whatever was read from the others.
