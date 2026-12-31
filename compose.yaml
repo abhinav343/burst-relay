@@ -1,0 +1,38 @@
+# Practice: the relay with a stand-in for GCN that sends made-up alerts.
+# For NASA's alerts use compose.nasa.yaml.
+name: burst-relay-practice
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: burst
+      POSTGRES_PASSWORD: local-only # not reachable from outside this compose network
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      # -h matters: during first setup PostgreSQL answers on its socket before it is really ready
+      test: pg_isready -h 127.0.0.1 -U burst
+      interval: 2s
+      retries: 30
+  sim:
+    build: .
+    entrypoint: ["/gcn-sim"]
+    ports: ["127.0.0.1:8088:8088", "127.0.0.1:9088:9088"] # the relay's, which shares this network
+  relay:
+    build: .
+    network_mode: service:sim # the stand-in only listens on 127.0.0.1
+    depends_on:
+      db: { condition: service_healthy }
+      sim: { condition: service_started }
+    restart: on-failure
+    environment:
+      DATABASE_URL: postgres://burst:local-only@db:5432/burst?sslmode=disable
+      BURST_HTTP: :8088
+      BURST_GRPC: :9088
+      BURST_TOKEN: ${BURST_TOKEN:-practice-token-only}
+      GCN_CLIENT_ID: sim-client
+      GCN_CLIENT_SECRET: sim-secret
+      GCN_BROKERS: 127.0.0.1:19092
+      GCN_TOKEN_URL: http://127.0.0.1:19093/oauth2/token
+      GCN_INSECURE: "yes"
+volumes:
+  db:

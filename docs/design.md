@@ -44,7 +44,9 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 **Follow-ups always follow.** A retraction usually has no position, so a "within 5 degrees" filter would drop it and the telescope would keep looking at nothing. Once a subscription has been sent an event, it gets everything later about that event, whatever its filter says.
 
-**Silence has two meanings.** No alerts could mean a quiet sky or a broken connection. NASA sends a heartbeat about once a second, so the relay watches that, and says `silent` when it stops.
+**Come back fast.** Kafka keeps the place of a program that vanished until a timeout. The relay signs in with a fixed member name, so after a crash it gets its topics back at once. Its unfinished webhook calls are also marked with its name, and it takes them up again as soon as it starts.
+
+**Silence has two meanings.** No alerts could mean a quiet sky or a broken connection. NASA sends a heartbeat about once a second, so the relay watches that, and says `silent` when it stops. After a minute of silence it opens a new connection, and then waits longer each time, up to five minutes, because every new connection asks NASA for a token.
 
 **Test alerts are off by default.** Subscriptions only get them if they ask.
 
@@ -52,7 +54,7 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 ## Retry rule
 
-Wait 5 s, 15 s, 45 s, 2 min, 5 min, 15 min, 30 min, then every hour, each plus or minus 20%. Stop 24 hours after the alert was stored and mark it dead. A dead delivery can be sent again by hand. `410 Gone` pauses the subscription. `Retry-After` is obeyed up to an hour.
+Wait 5 s, 15 s, 45 s, 2 min, 5 min, 15 min, 30 min, then every hour, each plus or minus 20%. Stop 24 hours after the alert was stored and mark it dead. A dead delivery can be sent again by hand. When a delivery works again after failures, the ones still waiting are tried at once. A receiver that answers with a refusal of the alert itself, such as 400, is asked five times and then left alone for that alert. `410 Gone` pauses the subscription. `Retry-After` is obeyed up to an hour.
 
 ## Filters
 

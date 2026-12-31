@@ -42,3 +42,15 @@ The first three are small Go programs that copy the rule. They are not the Pytho
 3. Fixed name with slow work loses the alert it was handling in more than a third of crashes.
 4. Commit after loses none and repeats at most one per crash.
 5. Burst Relay loses none. It repeats at most one per crash before dropping repeated ids, and none after.
+
+## Result, 31 December 2026
+
+Five runs of each setting, 90 crashes. All counts are in `site/results.json`.
+
+1. Right. Quick start lost 190 of the 190 alerts sent while it was down. It lost 83 more that I had not thought of: alerts it had not finished when it died, and ones that came before it was listening again.
+2. Right. No losses, and 330 repeats in 30 crashes. At five alerts a second that is about two seconds of alerts per crash.
+3. Right. 37 alerts lost in 60 crashes.
+4. Right. No losses, 2 repeats in 90 crashes.
+5. Partly wrong. No losses, and no repeats left after dropping repeated ids. But one run had 13 repeats in 12 crashes, so more than one per crash, because up to four calls can be under way at once.
+
+While testing I also broke the code on purpose in ten ways, such as telling Kafka before storing. The tests noticed nine. The tenth, a late sender overwriting a newer result, had no test that could see it, and has one now.

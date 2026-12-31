@@ -1,0 +1,28 @@
+# The relay with NASA's alerts. Copy .env.example to .env and fill it in first.
+#   docker compose -f compose.nasa.yaml up --build
+name: burst-relay
+services:
+  db:
+    image: postgres:17-alpine
+    environment:
+      POSTGRES_USER: burst
+      POSTGRES_PASSWORD: local-only # not reachable from outside this compose network
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U burst
+      interval: 2s
+      retries: 30
+  relay:
+    build: .
+    depends_on:
+      db: { condition: service_healthy }
+    restart: unless-stopped
+    hostname: relay # Kafka knows the relay by this name, so it must stay the same
+    env_file: .env
+    environment:
+      DATABASE_URL: postgres://burst:local-only@db:5432/burst?sslmode=disable
+      BURST_HTTP: :8088
+      BURST_GRPC: :9088
+    ports: ["127.0.0.1:8088:8088", "127.0.0.1:9088:9088"]
+volumes:
+  db:
