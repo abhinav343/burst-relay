@@ -183,7 +183,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		if len(cfg.Brokers) > 0 {
 			source = "sim"
 		}
-		in := &ingest.Ingester{Source: source, Store: db, Log: log, Open: func() (ingest.Reader, error) { return gcn.New(client(cfg)) }}
+		in := &ingest.Ingester{Source: source, SilentAfter: cfg.SilentAfter, ReopenAfter: 2 * cfg.SilentAfter, Store: db, Log: log, Open: func() (ingest.Reader, error) { return gcn.New(client(cfg)) }}
 		line = in.Status
 		part("GCN", func() error { return in.Run(ctx) })
 	} else {

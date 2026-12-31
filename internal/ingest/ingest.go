@@ -58,7 +58,7 @@ type Ingester struct {
 	Log    *slog.Logger
 
 	SilentAfter time.Duration // no heartbeat for this long means silent; default 30 s
-	ReopenAfter time.Duration // silent for this long means start a new connection; default 5 min
+	ReopenAfter time.Duration // silent for this long means start a new connection; default 1 min, and up to five times as long when that does not help
 	Batch       int           // default 200
 
 	mu sync.Mutex
@@ -70,7 +70,7 @@ func (g *Ingester) defaults() {
 		g.SilentAfter = 30 * time.Second
 	}
 	if g.ReopenAfter == 0 {
-		g.ReopenAfter = 5 * time.Minute
+		g.ReopenAfter = time.Minute
 	}
 	if g.Batch == 0 {
 		g.Batch = 200
@@ -105,13 +105,22 @@ func (g *Ingester) update(f func(s *Status)) {
 func (g *Ingester) Run(ctx context.Context) error {
 	g.defaults()
 	g.update(func(s *Status) { s.Line, s.Since = Starting, time.Now().UTC() })
+	wait := g.ReopenAfter
 	for ctx.Err() == nil {
 		r, err := g.Open()
 		if err != nil {
 			return err
 		}
-		g.read(ctx, r)
+		opened := time.Now()
+		g.read(ctx, r, opened, wait)
 		r.Close()
+		// Each new connection asks NASA for a token, so do not hurry when the
+		// last one heard nothing at all.
+		if b := g.Status().LastHeartbeat; b != nil && b.After(opened) {
+			wait = g.ReopenAfter
+		} else {
+			wait = min(wait*2, g.ReopenAfter*5)
+		}
 		if ctx.Err() == nil {
 			g.Log.Warn("no heartbeat for a while, starting a new connection")
 			g.update(func(s *Status) { s.Restarts++ })
@@ -121,9 +130,8 @@ func (g *Ingester) Run(ctx context.Context) error {
 }
 
 // read works with one connection until the context ends or the line has been
-// silent for too long.
-func (g *Ingester) read(ctx context.Context, r Reader) {
-	opened := time.Now()
+// silent for as long as wait.
+func (g *Ingester) read(ctx context.Context, r Reader, opened time.Time, wait time.Duration) {
 	for ctx.Err() == nil {
 		// Wake up at least every second to notice silence.
 		pctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -138,7 +146,7 @@ func (g *Ingester) read(ctx context.Context, r Reader) {
 			}
 		}
 		r.Release()
-		if g.checkLine(opened) {
+		if g.checkLine(opened, wait) {
 			return
 		}
 		if err != nil && len(msgs) == 0 {
@@ -254,7 +262,7 @@ func (g *Ingester) save(ctx context.Context, in []store.Incoming) (int, bool) {
 
 // checkLine looks at the heartbeat. It returns true when it is time to give up
 // on this connection.
-func (g *Ingester) checkLine(opened time.Time) bool {
+func (g *Ingester) checkLine(opened time.Time, wait time.Duration) bool {
 	now := time.Now().UTC()
 	reopen := false
 	g.update(func(s *Status) {
@@ -267,7 +275,7 @@ func (g *Ingester) checkLine(opened time.Time) bool {
 			s.Line, s.Since = Silent, now
 			g.Log.Warn("the heartbeat stopped", "last", last)
 		}
-		reopen = quiet > g.ReopenAfter
+		reopen = quiet > wait
 	})
 	return reopen
 }

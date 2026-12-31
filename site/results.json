@@ -1,0 +1,518 @@
+{
+ "made": "2026-12-31T04:01:48Z",
+ "system": "windows/amd64",
+ "settings": [
+  {
+   "name": "quick work",
+   "crashes": 6,
+   "work_ms": 30,
+   "commit_timer_ms": 5000,
+   "alert_every_ms": 200,
+   "up_ms": 8000,
+   "down_ms": 1000,
+   "times_shortened": 1
+  },
+  {
+   "name": "slow work",
+   "crashes": 12,
+   "work_ms": 800,
+   "commit_timer_ms": 500,
+   "alert_every_ms": 1100,
+   "up_ms": 4000,
+   "down_ms": 500,
+   "times_shortened": 10
+  }
+ ],
+ "runs": [
+  {
+   "setting": "quick work",
+   "seed": 1,
+   "crashes": 6,
+   "sent_while_down": 37,
+   "sent_while_starting": 17,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 323,
+     "lost": 41,
+     "lost_sent_while_down": 37,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 4,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 323,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 104,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 323,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 323,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 1,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "slow work",
+   "seed": 1,
+   "crashes": 12,
+   "sent_while_down": 9,
+   "sent_while_starting": 5,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 59,
+     "lost": 21,
+     "lost_sent_while_down": 9,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 12,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 59,
+     "lost": 9,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 9,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 59,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 59,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 13,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "quick work",
+   "seed": 2,
+   "crashes": 6,
+   "sent_while_down": 31,
+   "sent_while_starting": 21,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 367,
+     "lost": 39,
+     "lost_sent_while_down": 31,
+     "lost_sent_while_starting": 7,
+     "lost_sent_while_up": 1,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 367,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 49,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 367,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 1,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 367,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 1,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "slow work",
+   "seed": 2,
+   "crashes": 12,
+   "sent_while_down": 7,
+   "sent_while_starting": 8,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 65,
+     "lost": 16,
+     "lost_sent_while_down": 7,
+     "lost_sent_while_starting": 1,
+     "lost_sent_while_up": 8,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 65,
+     "lost": 4,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 4,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 65,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 65,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 8,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "quick work",
+   "seed": 3,
+   "crashes": 6,
+   "sent_while_down": 25,
+   "sent_while_starting": 21,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 317,
+     "lost": 33,
+     "lost_sent_while_down": 25,
+     "lost_sent_while_starting": 6,
+     "lost_sent_while_up": 2,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 317,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 63,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 317,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 317,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 2,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "slow work",
+   "seed": 3,
+   "crashes": 12,
+   "sent_while_down": 5,
+   "sent_while_starting": 7,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 55,
+     "lost": 17,
+     "lost_sent_while_down": 5,
+     "lost_sent_while_starting": 1,
+     "lost_sent_while_up": 11,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 55,
+     "lost": 9,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 9,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 55,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 55,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 12,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "quick work",
+   "seed": 4,
+   "crashes": 6,
+   "sent_while_down": 33,
+   "sent_while_starting": 23,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 328,
+     "lost": 38,
+     "lost_sent_while_down": 33,
+     "lost_sent_while_starting": 5,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 328,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 55,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 328,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 328,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 1,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "slow work",
+   "seed": 4,
+   "crashes": 12,
+   "sent_while_down": 6,
+   "sent_while_starting": 8,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 59,
+     "lost": 16,
+     "lost_sent_while_down": 6,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 10,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 59,
+     "lost": 7,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 7,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 59,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 59,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 10,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "quick work",
+   "seed": 5,
+   "crashes": 6,
+   "sent_while_down": 33,
+   "sent_while_starting": 19,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 307,
+     "lost": 35,
+     "lost_sent_while_down": 33,
+     "lost_sent_while_starting": 1,
+     "lost_sent_while_up": 1,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 307,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 59,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 307,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 307,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 1,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  },
+  {
+   "setting": "slow work",
+   "seed": 5,
+   "crashes": 12,
+   "sent_while_down": 4,
+   "sent_while_starting": 10,
+   "counts": [
+    {
+     "way": "quick-start",
+     "sent": 64,
+     "lost": 17,
+     "lost_sent_while_down": 4,
+     "lost_sent_while_starting": 2,
+     "lost_sent_while_up": 11,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "fixed-name",
+     "sent": 64,
+     "lost": 8,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 8,
+     "repeated": 0,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "commit-after",
+     "sent": 64,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 1,
+     "repeated_after_dropping_ids": 0
+    },
+    {
+     "way": "burst-relay",
+     "sent": 64,
+     "lost": 0,
+     "lost_sent_while_down": 0,
+     "lost_sent_while_starting": 0,
+     "lost_sent_while_up": 0,
+     "repeated": 10,
+     "repeated_after_dropping_ids": 0
+    }
+   ]
+  }
+ ]
+}

@@ -8,6 +8,7 @@ import (
 	"io/fs"
 	"os"
 	"strings"
+	"time"
 )
 
 // Config is everything the service can be told.
@@ -25,6 +26,7 @@ type Config struct {
 	TokenURL               string
 	Insecure               bool
 	OnlyNew                bool
+	SilentAfter            time.Duration // no heartbeat for this long means the line is silent
 }
 
 // LoadFile reads NAME=value lines into the environment. Names that are set
@@ -95,6 +97,10 @@ func FromEnv() (Config, error) {
 		ClientID: env("GCN_CLIENT_ID", ""), ClientSecret: env("GCN_CLIENT_SECRET", ""), Domain: env("GCN_DOMAIN", "gcn.nasa.gov"),
 		Group: env("GCN_GROUP", "burst-relay"), Topics: list("GCN_TOPICS"), Brokers: list("GCN_BROKERS"), TokenURL: env("GCN_TOKEN_URL", ""),
 		Insecure: yes("GCN_INSECURE"), OnlyNew: yes("GCN_ONLY_NEW"),
+	}
+	var err error
+	if c.SilentAfter, err = time.ParseDuration(env("BURST_SILENT_AFTER", "30s")); err != nil || c.SilentAfter < 3*time.Second {
+		errs = append(errs, errors.New("BURST_SILENT_AFTER must be a time of at least 3s, such as 30s"))
 	}
 	if c.DatabaseURL == "" {
 		errs = append(errs, errors.New("DATABASE_URL is not set"))

@@ -220,4 +220,11 @@ func (c *Client) Commit(ctx context.Context, msgs []Message) error {
 func (c *Client) Release() { c.kc.AllowRebalance() }
 
 // Close leaves the group. Alerts that were not committed will come again.
-func (c *Client) Close() { c.kc.CloseAllowingRebalance() }
+// It takes at most a few seconds, even when the broker is gone.
+func (c *Client) Close() {
+	c.kc.AllowRebalance()
+	ctx, cancel := context.WithTimeout(context.Background(), 3*time.Second)
+	defer cancel()
+	c.kc.LeaveGroupContext(ctx)
+	c.kc.CloseAllowingRebalance()
+}

@@ -6,6 +6,7 @@ import (
 	"fmt"
 	"io"
 	"log/slog"
+	"strings"
 	"sync"
 	"testing"
 	"time"
@@ -166,6 +167,70 @@ func TestHeartbeatTellsSilenceFromAQuietSky(t *testing.T) {
 	defer stopBeat()
 	go r.sim.Beat(bctx, 100*time.Millisecond)
 	eventually(t, "live again", func() bool { return g.Status().Line == Live })
+}
+
+// TestTheirSideIsRebuilt: a new cluster has the same topic names but knows
+// nothing of the old offsets or tokens.
+func TestTheirSideIsRebuilt(t *testing.T) {
+	r := newRig(t)
+	port := func(s string) (n int) { fmt.Sscanf(s[strings.LastIndex(s, ":")+1:], "%d", &n); return n }
+	o := sim.Options{Topics: []string{topic, notice.HeartbeatTopic}, BrokerPort: port(r.sim.Broker), TokenPort: port(r.sim.TokenURL)}
+	g, stop := r.run(t, func(g *Ingester) { g.SilentAfter = time.Second; g.ReopenAfter = 2 * time.Second })
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.sim.Beat(ctx, 100*time.Millisecond)
+	r.sim.Publish(ctx, topic, alert(1))
+	eventually(t, "first", func() bool { return r.count(t) == 1 && g.Status().Line == Live })
+	r.sim.Close()
+	eventually(t, "silent", func() bool { return g.Status().Line == Silent })
+	s, err := sim.Start(o)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	go s.Beat(ctx, 100*time.Millisecond)
+	s.Publish(ctx, topic, alert(2))
+	eventually(t, "the alert from the new cluster", func() bool { return r.count(t) == 2 && g.Status().Line == Live })
+	s.Close()
+	start := time.Now()
+	stop()
+	if d := time.Since(start); d > 5*time.Second {
+		t.Errorf("took %v to stop with the broker gone", d)
+	}
+}
+
+type deaf struct{}
+
+func (deaf) Poll(ctx context.Context, _ int) ([]gcn.Message, error) {
+	sleep(ctx, 5*time.Millisecond)
+	return nil, nil
+}
+func (deaf) Commit(context.Context, []gcn.Message) error { return nil }
+func (deaf) Release()                                    {}
+func (deaf) Close()                                      {}
+
+// TestLongOutage: every new connection asks NASA for a token, so the waits
+// between them must grow.
+func TestLongOutage(t *testing.T) {
+	var mu sync.Mutex
+	var at []time.Time
+	g := &Ingester{Log: quiet, SilentAfter: 10 * time.Millisecond, ReopenAfter: 100 * time.Millisecond, Open: func() (Reader, error) {
+		mu.Lock()
+		at = append(at, time.Now())
+		mu.Unlock()
+		return deaf{}, nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 1900*time.Millisecond)
+	defer cancel()
+	g.Run(ctx)
+	if len(at) < 5 || len(at) > 6 { // at 0, .1, .3, .7, 1.2 and 1.7 s
+		t.Fatalf("%d connections, want 6", len(at))
+	}
+	for i, want := range []time.Duration{100, 200, 400, 500} {
+		if d := at[i+1].Sub(at[i]); d < want*time.Millisecond || d > (want+90)*time.Millisecond {
+			t.Errorf("wait %d was %v, want about %v ms", i+1, d, int(want))
+		}
+	}
 }
 
 func TestTwoRelaysOnOneDatabase(t *testing.T) {

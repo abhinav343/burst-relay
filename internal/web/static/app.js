@@ -29,7 +29,8 @@ function ago(ms) {
 }
 function degrees(v) {
   if (v == null) return "";
-  return v < 0.1 ? `${+(v * 3600).toPrecision(2)}″` : `${+v.toPrecision(2)}°`;
+  if (v < 1 / 60) return `${+(v * 3600).toPrecision(2)} arcsec`;
+  return v < 0.1 ? `${+(v * 60).toPrecision(2)} arcmin` : `${+v.toPrecision(2)}°`;
 }
 
 async function api(path, { method = "GET", body, token } = {}) {
