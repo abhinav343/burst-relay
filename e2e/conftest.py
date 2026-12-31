@@ -113,12 +113,12 @@ def system(programs):
         "BURST_HTTP": f"127.0.0.1:{port}", "BURST_GRPC": f"127.0.0.1:{grpc}", "BURST_TOKEN": TOKEN, "BURST_ALLOW_PRIVATE_WEBHOOKS": "yes",
         "GCN_CLIENT_ID": "sim-client", "GCN_CLIENT_SECRET": "sim-secret", "GCN_BROKERS": f"127.0.0.1:{broker}",
         "GCN_TOKEN_URL": f"http://127.0.0.1:{token}/oauth2/token", "GCN_INSECURE": "yes", "BURST_SILENT_AFTER": "4s"}
-    sim = lambda: subprocess.Popen([programs / "gcn-sim", "-broker", str(broker), "-token", str(token), "-gap", "700ms", "-speed", "300"], stdout=subprocess.DEVNULL)
+    sim = lambda: subprocess.Popen([programs / "gcn-sim", "-broker", str(broker), "-token", str(token), "-gap", "400ms", "-speed", "300"], stdout=subprocess.DEVNULL)
     relay = Relay(programs, env, port)
     relay.sim = sim()
     relay.new_sim = sim
     relay.start()
-    until(lambda: relay.get("/v1/status")["notices"] > 25, 60)
+    until(lambda: relay.get("/v1/status")["notices"] > 20, 60)
     yield relay
     relay.stop()
     relay.sim.kill()

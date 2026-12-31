@@ -1,13 +1,14 @@
 from conftest import TOKEN, every, one, text, until
 
 
-def button(d, text, inside="body"):
+def button(d, text, inside="#send"):
     return next(b for b in every(d, inside + " button") if b.text == text)
 
 
 def click(d, e):
-    d.execute_script("arguments[0].scrollIntoView({block:'center'})", e)
-    e.click()
+    # New alerts keep pushing the page down, so a click by position can miss.
+    assert e.is_displayed() and e.is_enabled()
+    d.execute_script("arguments[0].click()", e)
 
 
 def fill(d, name, value, form="#sub-form"):
@@ -113,6 +114,7 @@ def test_receiver_from_start_to_end(page, receiver):
     click(page, button(page, "History", ".sub"))
     page.wait.until(lambda d: every(d, ".sub tbody tr"))
     assert "sent" in text(page, ".sub tbody")
+    page.wait.until(lambda d: not text(d, ".sub .counts").startswith("0 sent"))  # by itself
 
     click(page, button(page, "Change", ".sub"))
     assert one(page, "[name=max_error_deg]").get_attribute("value") == "12"

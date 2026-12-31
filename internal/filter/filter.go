@@ -124,7 +124,10 @@ func (f *Filter) Match(n *notice.Notice, now time.Time) (ok bool, why string) {
 			return false, "too old"
 		}
 	}
-	if f.MaxErrorDeg != nil && (n.ErrorDeg == nil || *n.ErrorDeg > *f.MaxErrorDeg) {
+	if f.MaxErrorDeg != nil && n.ErrorDeg == nil {
+		return false, "no error radius"
+	}
+	if f.MaxErrorDeg != nil && *n.ErrorDeg > *f.MaxErrorDeg {
 		return false, "position not sharp enough"
 	}
 	if f.Near == nil && f.Visible == nil {

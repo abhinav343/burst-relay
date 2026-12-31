@@ -1,6 +1,7 @@
 // Lab runs the crash experiment described in docs/test-plan.md.
 //
 //	lab crash -runs 5 -out site/results.json
+//	lab load -flood 5000
 package main
 
 import (
@@ -21,7 +22,7 @@ import (
 
 func main() {
 	if len(os.Args) < 2 {
-		fmt.Fprintln(os.Stderr, "usage: lab crash | reader")
+		fmt.Fprintln(os.Stderr, "usage: lab crash | load")
 		os.Exit(2)
 	}
 	ctx, stop := signal.NotifyContext(context.Background(), os.Interrupt)
@@ -48,6 +49,12 @@ func main() {
 		atOnce := fs.Int("at-once", 2, "runs at the same time")
 		fs.Parse(os.Args[2:])
 		err = crash(ctx, *runs, *seed, *atOnce, *out)
+	case "load":
+		fs := flag.NewFlagSet("load", flag.ExitOnError)
+		calm := fs.Int("calm", 200, "alerts sent one at a time")
+		flood := fs.Int("flood", 5000, "alerts sent all at once")
+		fs.Parse(os.Args[2:])
+		err = load(ctx, *calm, *flood)
 	default:
 		err = fmt.Errorf("unknown command %q", os.Args[1])
 	}
@@ -55,6 +62,30 @@ func main() {
 		fmt.Fprintln(os.Stderr, "lab:", err)
 		os.Exit(1)
 	}
+}
+
+func load(ctx context.Context, calm, flood int) error {
+	dir, err := os.MkdirTemp("", "burst-lab")
+	if err != nil {
+		return err
+	}
+	defer os.RemoveAll(dir)
+	relay, err := e2e.Build(dir, "github.com/abhinav343/burst-relay/cmd/burst-relay")
+	if err != nil {
+		return err
+	}
+	db, drop, err := pgtest.New(os.Getenv("TEST_DATABASE_URL"))
+	if err != nil {
+		return err
+	}
+	defer drop()
+	l, err := lab.Measure(ctx, lab.Programs{Relay: relay}, db, dir, calm, flood)
+	if err != nil {
+		return err
+	}
+	b, _ := json.MarshalIndent(l, "", " ")
+	fmt.Println(string(b))
+	return nil
 }
 
 type results struct {

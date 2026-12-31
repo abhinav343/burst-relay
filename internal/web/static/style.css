@@ -114,10 +114,12 @@ legend { font-weight: 700; padding: 0 .6rem 0 0; }
 .sub .where { overflow-wrap: anywhere; }
 .sub .bar { margin: .8rem 0 0; }
 .sub .bar button { padding: .4rem .9rem; }
-.sub .note { font-weight: 700; margin-top: .5rem; }
+.sub .note, .sub .state { font-weight: 700; }
+.sub .note:not(:empty) { margin-top: .5rem; }
 .sub table, #tried table { background: var(--paper); margin-top: 1rem; }
 .sub td, .sub th, #tried td { padding-left: .8rem; }
 .scroll { overflow-x: auto; }
+.scroll td:nth-child(5) { white-space: nowrap; }
 footer { background: var(--ink); color: #dff7e6; padding: 1.5rem var(--edge); display: flex; flex-wrap: wrap; justify-content: space-between; gap: .5rem 2rem; }
 footer :focus-visible { outline-color: #fff; }
 

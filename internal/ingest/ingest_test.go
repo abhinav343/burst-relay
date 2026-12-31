@@ -63,7 +63,8 @@ func newRig(t *testing.T) *rig {
 
 func (r *rig) run(t *testing.T, change func(*Ingester)) (g *Ingester, stop func()) {
 	t.Helper()
-	g = &Ingester{Source: "sim", Store: r.db, Log: quiet, Open: func() (Reader, error) { return gcn.New(r.cfg) }}
+	cfg := r.cfg // the test may change r.cfg for its next relay
+	g = &Ingester{Source: "sim", Store: r.db, Log: quiet, Open: func() (Reader, error) { return gcn.New(cfg) }}
 	if change != nil {
 		change(g)
 	}

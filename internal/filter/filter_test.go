@@ -37,7 +37,7 @@ func TestMatch(t *testing.T) {
 		{"other type", Filter{AlertTypes: []string{notice.Update}}, nil, "alert type"},
 		{"error exactly at the limit", Filter{MaxErrorDeg: p(2)}, nil, ""},
 		{"error above the limit", Filter{MaxErrorDeg: p(1.99)}, nil, "position not sharp enough"},
-		{"no error given", Filter{MaxErrorDeg: p(5)}, func(n *notice.Notice) { n.ErrorDeg = nil }, "position not sharp enough"},
+		{"no error given", Filter{MaxErrorDeg: p(5)}, func(n *notice.Notice) { n.ErrorDeg = nil }, "no error radius"},
 		{"rare enough", Filter{MaxFARHz: p(1e-7)}, nil, ""},
 		{"too many false alarms", Filter{MaxFARHz: p(1e-9)}, nil, "false alarm rate"},
 		{"no rate given", Filter{MaxFARHz: p(1)}, func(n *notice.Notice) { n.FAR = nil }, "false alarm rate"},

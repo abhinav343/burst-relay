@@ -83,6 +83,7 @@ async function pollStatus() {
     const s = await api("/status");
     offset = new Date(s.now) - Date.now();
     sayLine(s);
+    refreshSubs().catch(() => {}); // the next round tries again
   } catch {
     sayLine(null);
   }
@@ -308,7 +309,23 @@ function filterWords(f) {
 }
 
 function showSubs(list) {
-  $("subs").replaceChildren(...(list.length ? list.map(subView) : [el("p", {}, "No receivers yet. Alerts are stored, and sent to nobody.")]));
+  $("subs").replaceChildren(...(list.length ? list.map((s) => Object.assign(subView(s), { active: s.active })) : [el("p", {}, "No receivers yet. Alerts are stored, and sent to nobody.")]));
+}
+
+const countWords = (s) => `${s.sent.toLocaleString("en")} sent, ${s.waiting.toLocaleString("en")} waiting, ${s.dead.toLocaleString("en")} given up`;
+const stateWords = (s) => s.active ? s.failing_since ? `Failing since ${utc(s.failing_since)} UTC. The relay keeps trying.` : "" : s.paused_reason ? `Paused: ${s.paused_reason}` : "Paused.";
+
+// Bring the numbers up to date and leave whatever is open as it is. If the
+// relay paused a receiver itself, the buttons have to change too.
+async function refreshSubs() {
+  if (!token || $("manage").hidden) return;
+  const list = (await call("/subscriptions")).subscriptions;
+  const views = new Map([...$("subs").querySelectorAll(".sub")].map((v) => [v.dataset.id, v]));
+  if (list.length !== views.size || list.some((s) => !views.has(s.id) || views.get(s.id).active !== s.active)) return showSubs(list);
+  for (const s of list) {
+    views.get(s.id).querySelector(".counts").textContent = countWords(s);
+    views.get(s.id).querySelector(".state").textContent = stateWords(s);
+  }
 }
 
 function subView(s) {
@@ -321,14 +338,13 @@ function subView(s) {
     b.disabled = false;
   } }, label);
   const path = `/subscriptions/${encodeURIComponent(s.id)}`;
-  const state = s.active ? s.failing_since ? `Failing since ${utc(s.failing_since)} UTC. The relay keeps trying.` : "" : s.paused_reason ? `Paused: ${s.paused_reason}` : "Paused.";
   const really = (label, f) => act(label, async (b) => {
     if (b.dataset.sure) return f();
     b.dataset.sure = "1"; b.textContent = `Really ${label.toLowerCase()}?`;
     setTimeout(() => { delete b.dataset.sure; b.textContent = label; }, 5000);
   });
-  return el("article", { class: "sub" }, el("h3", {}, s.name), el("p", { class: "where" }, s.url), el("p", {}, `Gets ${filterWords(s.filter)}.`),
-    el("p", {}, `${s.sent.toLocaleString("en")} sent, ${s.waiting.toLocaleString("en")} waiting, ${s.dead.toLocaleString("en")} given up`), state && el("p", { class: "note" }, state),
+  return el("article", { class: "sub", "data-id": s.id }, el("h3", {}, s.name), el("p", { class: "where" }, s.url), el("p", {}, `Gets ${filterWords(s.filter)}.`),
+    el("p", { class: "counts" }, countWords(s)), el("p", { class: "state" }, stateWords(s)),
     el("div", { class: "bar" },
       act("Send a test", async () => { const r = await call(path + "/test", { method: "POST" }); note.textContent = r.ok ? `It answered ${r.status} in ${r.took_ms} ms.` : `It did not work: ${r.error}`; }, ""),
       act("History", () => history(s, under), ""),
@@ -345,7 +361,7 @@ async function history(s, into) {
   if (!l.length) return into.replaceChildren(el("p", {}, "Nothing has been sent yet."));
   const row = (d) => {
     const again = d.state !== "pending" && el("button", { type: "button", class: "quiet", onclick: async (e) => { e.target.disabled = true; await call(`/deliveries/${d.id}/again`, { method: "POST" }); e.target.textContent = "Queued"; } }, "Send again");
-    const what = { done: "sent", dead: "given up", pending: d.attempts ? `next try ${utc(d.next_at).slice(11)}` : "waiting" }[d.state];
+    const what = d.state === "done" ? "sent" : d.state === "dead" ? "given up" : d.attempts && d.next_at ? `next try ${utc(d.next_at).slice(11)}` : "waiting";
     return el("tr", {}, el("td", {}, utc(d.created_at)), el("td", {}, d.title), el("td", {}, d.alert_type), el("td", {}, what), el("td", {}, count(d.attempts, "try", "tries")),
       el("td", {}, d.last_error || (d.last_status ? `answered ${d.last_status}` : "")), el("td", {}, again || ""));
   };
