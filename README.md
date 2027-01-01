@@ -117,11 +117,14 @@ err = c.Commit(ctx, msgs)                       // after you have dealt with the
 | `GCN_TOPICS` | topics to read, with commas | [this list](gcn/topics.go) |
 | `GCN_ONLY_NEW` | skip the past few days on the very first start | `no` |
 | `BURST_HTTP`, `BURST_GRPC` | where to listen | `127.0.0.1:8088`, `127.0.0.1:9088` |
-| `BURST_TOKEN` | needed to manage receivers, at least 16 characters | managing is off |
+| `BURST_TOKEN` | lets the person who runs the relay manage all receivers, at least 16 characters | nobody can |
+| `BURST_ACCOUNT_KEYS` | public keys of an accounts service, whose users then manage their own receivers | no accounts |
 | `BURST_SILENT_AFTER` | how long without a heartbeat means the line is dead | `30s` |
 | `BURST_ALLOW_PRIVATE_WEBHOOKS` | allow receivers in private networks | `no` |
+| `BURST_PROXY` | everybody comes through a proxy that sets `X-Forwarded-For`, so count by that address | `no` |
 
-Anyone who can reach the two addresses can read the alerts, which are public anyway. The relay has no TLS of its own. Before you open it to the
+Anyone who can reach the two addresses can read the alerts, which are public anyway. One address gets 300 requests a minute and 30 open streams; your own
+network is not limited. The relay has no TLS of its own. Before you open it to the
 internet, put a proxy in front, as the setup below does.
 
 ## On a server

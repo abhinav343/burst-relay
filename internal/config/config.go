@@ -20,6 +20,7 @@ type Config struct {
 	GRPCAddr     string
 	Token        string
 	AllowPrivate bool
+	Proxy        bool          // behind a proxy that says who everybody is
 	Accounts     *account.Keys // nil means that people cannot have accounts
 
 	ClientID, ClientSecret string
@@ -101,7 +102,7 @@ func FromEnv() (Config, error) {
 	c := Config{
 		Accounts:    keys,
 		DatabaseURL: env("DATABASE_URL", ""), HTTPAddr: env("BURST_HTTP", "127.0.0.1:8088"), GRPCAddr: env("BURST_GRPC", "127.0.0.1:9088"),
-		Token: env("BURST_TOKEN", ""), AllowPrivate: yes("BURST_ALLOW_PRIVATE_WEBHOOKS"),
+		Token: env("BURST_TOKEN", ""), AllowPrivate: yes("BURST_ALLOW_PRIVATE_WEBHOOKS"), Proxy: yes("BURST_PROXY"),
 		ClientID: env("GCN_CLIENT_ID", ""), ClientSecret: env("GCN_CLIENT_SECRET", ""), Domain: env("GCN_DOMAIN", "gcn.nasa.gov"),
 		Group: env("GCN_GROUP", "burst-relay"), Topics: list("GCN_TOPICS"), Brokers: list("GCN_BROKERS"), TokenURL: env("GCN_TOKEN_URL", ""),
 		Insecure: yes("GCN_INSECURE"), OnlyNew: yes("GCN_ONLY_NEW"),

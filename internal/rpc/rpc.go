@@ -6,6 +6,7 @@ import (
 	"errors"
 	"log/slog"
 	"math"
+	"strings"
 	"time"
 
 	"google.golang.org/grpc"
@@ -13,12 +14,15 @@ import (
 	"google.golang.org/grpc/health"
 	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/keepalive"
+	"google.golang.org/grpc/metadata"
+	"google.golang.org/grpc/peer"
 	"google.golang.org/grpc/reflection"
 	"google.golang.org/grpc/status"
 	"google.golang.org/protobuf/types/known/timestamppb"
 
 	"github.com/abhinav343/burst-relay/internal/filter"
 	"github.com/abhinav343/burst-relay/internal/ingest"
+	"github.com/abhinav343/burst-relay/internal/limit"
 	"github.com/abhinav343/burst-relay/internal/pb"
 	"github.com/abhinav343/burst-relay/internal/store"
 	"github.com/abhinav343/burst-relay/internal/watch"
@@ -34,8 +38,10 @@ type Server struct {
 	Version string
 	Idle    time.Duration // how often an idle stream says it is alive; default 15 s
 	Max     int           // streams at once; default 200
+	Proxy   bool          // everybody comes through a proxy, which says who they are
 
-	slots chan struct{}
+	slots *limit.Slots
+	asks  *limit.Limiter
 	stop  chan struct{}
 }
 
@@ -48,11 +54,23 @@ func New(s *Server) (g *grpc.Server, stop func()) {
 	if s.Max == 0 {
 		s.Max = 200
 	}
-	s.slots, s.stop = make(chan struct{}, s.Max), make(chan struct{})
+	s.slots, s.asks, s.stop = limit.NewSlots(s.Max, 30), limit.New(300, 100), make(chan struct{})
 	g = grpc.NewServer(
 		grpc.KeepaliveParams(keepalive.ServerParameters{Time: 30 * time.Second, Timeout: 10 * time.Second}),
 		grpc.KeepaliveEnforcementPolicy(keepalive.EnforcementPolicy{MinTime: 10 * time.Second, PermitWithoutStream: true}),
 		grpc.MaxRecvMsgSize(1<<20),
+		grpc.UnaryInterceptor(func(ctx context.Context, req any, _ *grpc.UnaryServerInfo, next grpc.UnaryHandler) (any, error) {
+			if err := s.slow(ctx); err != nil {
+				return nil, err
+			}
+			return next(ctx, req)
+		}),
+		grpc.StreamInterceptor(func(srv any, out grpc.ServerStream, _ *grpc.StreamServerInfo, next grpc.StreamHandler) error {
+			if err := s.slow(out.Context()); err != nil {
+				return err
+			}
+			return next(srv, out)
+		}),
 	)
 	pb.RegisterRelayServiceServer(g, s)
 	h := health.NewServer()
@@ -60,6 +78,22 @@ func New(s *Server) (g *grpc.Server, stop func()) {
 	healthpb.RegisterHealthServer(g, h)
 	reflection.Register(g)
 	return g, func() { h.Shutdown(); close(s.stop) }
+}
+
+func (s *Server) address(ctx context.Context) string {
+	remote := ""
+	if p, ok := peer.FromContext(ctx); ok {
+		remote = p.Addr.String()
+	}
+	return limit.Address(remote, strings.Join(metadata.ValueFromIncomingContext(ctx, "x-forwarded-for"), ","), s.Proxy)
+}
+
+// slow refuses a call if there were too many from the same address.
+func (s *Server) slow(ctx context.Context) error {
+	if ok, wait := s.asks.Allow(s.address(ctx), time.Now()); !ok {
+		return status.Errorf(codes.ResourceExhausted, "too many calls; try again in %s", wait.Round(time.Millisecond))
+	}
+	return nil
 }
 
 func stamp(t *time.Time) *timestamppb.Timestamp {
@@ -127,12 +161,11 @@ func (s *Server) Watch(req *pb.WatchRequest, out grpc.ServerStreamingServer[pb.W
 	if req.AfterSeq < 0 {
 		return status.Error(codes.InvalidArgument, "after_seq must not be negative")
 	}
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
+	back, ok := s.slots.Take(s.address(out.Context()))
+	if !ok {
 		return status.Error(codes.ResourceExhausted, "too many open streams")
 	}
+	defer back()
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
 	closing := status.Error(codes.Unavailable, "the relay is shutting down; connect again with the last seq you had")

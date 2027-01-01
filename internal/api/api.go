@@ -12,6 +12,7 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
 	"strconv"
 	"strings"
@@ -21,6 +22,7 @@ import (
 	"github.com/abhinav343/burst-relay/internal/deliver"
 	"github.com/abhinav343/burst-relay/internal/filter"
 	"github.com/abhinav343/burst-relay/internal/ingest"
+	"github.com/abhinav343/burst-relay/internal/limit"
 	"github.com/abhinav343/burst-relay/internal/store"
 	"github.com/abhinav343/burst-relay/internal/watch"
 )
@@ -35,13 +37,17 @@ type Server struct {
 	Token        string        // the operator's; empty means there is none
 	Accounts     *account.Keys // nil means nobody else can manage receivers
 	AllowPrivate bool
+	Proxy        bool // everybody comes through a proxy, which says who they are
 	Version      string
 	Source       string // where alerts come from: a GCN domain, "sim", or empty
 	Pages        fs.FS
 	Idle         time.Duration // for the live stream; default 15 s
 
-	start time.Time
-	slots chan struct{}
+	start   time.Time
+	slots   *limit.Slots
+	asks    *limit.Limiter // for each address
+	manages *limit.Limiter // for each account
+	sends   *limit.Limiter // what makes the relay call somebody at once, for each account
 }
 
 // wrongToken is the answer to everybody who may not come in, whatever the reason.
@@ -66,15 +72,17 @@ func (s *Server) Handler() http.Handler {
 	if s.Idle == 0 {
 		s.Idle = 15 * time.Second
 	}
-	s.start, s.slots = time.Now(), make(chan struct{}, 200)
+	s.start, s.slots = time.Now(), limit.NewSlots(200, 30)
+	s.asks, s.manages, s.sends = limit.New(300, 100), limit.New(60, 20), limit.New(1, 5)
 	mux := http.NewServeMux()
-	open := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
+	free := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
+	open := func(pattern string, h handler) { free(pattern, s.paced(h)) }
 	locked := func(pattern string, h ownHandler) { open(pattern, s.forOwner(h)) }
 
-	open("GET /healthz", func(w http.ResponseWriter, _ *http.Request) error {
+	free("GET /healthz", func(w http.ResponseWriter, _ *http.Request) error {
 		return reply(w, 200, map[string]string{"status": "ok"})
 	})
-	open("GET /readyz", s.ready)
+	free("GET /readyz", s.ready)
 	open("GET /metrics", s.metrics)
 	open("GET /v1/status", s.status)
 	open("GET /v1/notices", s.notices)
@@ -146,16 +154,49 @@ func (s *Server) wrap(h handler) http.Handler {
 // must hand that on to the store.
 type ownHandler func(w http.ResponseWriter, r *http.Request, who store.Who) error
 
+// operator says whether the request has the token of whoever runs the relay.
+func (s *Server) operator(r *http.Request) bool {
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	have, want := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(s.Token))
+	return ok && s.Token != "" && subtle.ConstantTimeCompare(have[:], want[:]) == 1
+}
+
+func (s *Server) address(r *http.Request) string {
+	return limit.Address(r.RemoteAddr, strings.Join(r.Header.Values("X-Forwarded-For"), ","), s.Proxy)
+}
+
+// slow refuses a request if there were too many under this name.
+func slow(w http.ResponseWriter, l *limit.Limiter, name string) error {
+	ok, wait := l.Allow(name, time.Now())
+	if ok {
+		return nil
+	}
+	sec := int(math.Ceil(wait.Seconds()))
+	w.Header().Set("Retry-After", strconv.Itoa(sec))
+	return bad(429, "too many requests; try again in %d s", sec)
+}
+
+// paced limits what one address can ask. The operator is not limited.
+func (s *Server) paced(h handler) handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		if !s.operator(r) {
+			if err := slow(w, s.asks, s.address(r)); err != nil {
+				return err
+			}
+		}
+		return h(w, r)
+	}
+}
+
 // caller finds out who is asking, and what their pass is good for.
 func (s *Server) caller(w http.ResponseWriter, r *http.Request) (who store.Who, scope string, err error) {
 	if s.Token == "" && s.Accounts == nil {
 		return who, "", bad(403, "managing subscriptions is switched off: BURST_TOKEN is not set")
 	}
-	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-	have, want := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(s.Token))
-	if ok && s.Token != "" && subtle.ConstantTimeCompare(have[:], want[:]) == 1 {
+	if s.operator(r) {
 		return store.Who{Operator: true}, account.Receivers, nil
 	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
 	if p, err := s.Accounts.Check(got, time.Now()); ok && err == nil {
 		return store.Who{Owner: p.Owner}, p.Scope, nil
 	}
@@ -171,6 +212,9 @@ func (s *Server) forOwner(h ownHandler) handler {
 		}
 		if scope != account.Receivers {
 			return bad(403, "this token is for something else")
+		}
+		if err := slow(w, s.manages, who.Owner); err != nil {
+			return err
 		}
 		return h(w, r, who)
 	}
@@ -371,12 +415,11 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) error {
 // live is a Server-Sent Events stream. A browser that reconnects sends the
 // last id it saw, so it does not miss anything either.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) error {
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
+	back, ok := s.slots.Take(s.address(r))
+	if !ok {
 		return bad(503, "too many open streams")
 	}
+	defer back()
 	from := r.Header.Get("Last-Event-ID")
 	if from == "" {
 		from = r.URL.Query().Get("after")
@@ -574,6 +617,9 @@ func (s *Server) confirmSub(w http.ResponseWriter, r *http.Request, who store.Wh
 	if err != nil {
 		return err
 	}
+	if err := slow(w, s.sends, who.Owner); err != nil {
+		return err
+	}
 	if err := s.Deliver.Challenge(r.Context(), x); err != nil {
 		return reply(w, 200, map[string]any{"ok": false, "error": err.Error()})
 	}
@@ -591,6 +637,9 @@ func (s *Server) testSub(w http.ResponseWriter, r *http.Request, who store.Who) 
 	}
 	if x.ConfirmedAt == nil {
 		return store.ErrUnconfirmed
+	}
+	if err := slow(w, s.sends, who.Owner); err != nil {
+		return err
 	}
 	status, took, err := s.Deliver.Test(r.Context(), x)
 	out := map[string]any{"ok": err == nil, "status": status, "took_ms": took.Milliseconds()}

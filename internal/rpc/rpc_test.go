@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
 	"github.com/abhinav343/burst-relay/internal/ingest"
@@ -218,5 +219,39 @@ func TestListGetStatus(t *testing.T) {
 	st, err := r.c.GetStatus(c, &pb.GetStatusRequest{})
 	if err != nil || st.Notices != 2 || st.Line != "live" {
 		t.Fatal(st, err)
+	}
+}
+
+func TestLimitPerAddress(t *testing.T) {
+	r := newRig(t, func(s *Server) { s.Proxy = true })
+	ask := func(address string) error {
+		_, err := r.c.ListNotices(metadata.AppendToOutgoingContext(t.Context(), "x-forwarded-for", address), &pb.ListNoticesRequest{})
+		return err
+	}
+	n := 0
+	for ; n < 1000 && ask("203.0.113.1") == nil; n++ {
+	}
+	if err := ask("203.0.113.1"); n < 100 || n > 130 || status.Code(err) != codes.ResourceExhausted {
+		t.Error(n, err)
+	}
+	if err := ask("203.0.113.2"); err != nil {
+		t.Error("another address pays for it:", err)
+	}
+	var open []pb.RelayService_WatchClient
+	for range 31 {
+		w, err := r.c.Watch(metadata.AppendToOutgoingContext(t.Context(), "x-forwarded-for", "203.0.113.3"), &pb.WatchRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		open = append(open, w)
+	}
+	full := 0
+	for _, w := range open {
+		if _, err := w.Recv(); status.Code(err) == codes.ResourceExhausted {
+			full++
+		}
+	}
+	if full != 1 {
+		t.Errorf("%d of 31 streams were refused, want 1", full)
 	}
 }

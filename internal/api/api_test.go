@@ -9,6 +9,7 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
@@ -453,5 +454,89 @@ func TestRemovingAnAccount(t *testing.T) {
 	}
 	if _, m, _ := r.call("GET", "/v1/subscriptions", "", token); len(m["subscriptions"].([]any)) != 1 {
 		t.Error(m)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	r := newRig(t)
+	g := r.withAccounts()
+	r.s.Proxy = true
+	from := func(address, method, path, body, pass string) (int, http.Header) {
+		req, _ := http.NewRequest(method, r.url+path, strings.NewReader(body))
+		req.Header.Set("X-Forwarded-For", address)
+		req.Header.Set("Authorization", "Bearer "+pass)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header
+	}
+	until429 := func(address, method, path, body, pass string) (n int) {
+		for n = range 1000 {
+			if code, h := from(address, method, path, body, pass); code == 429 {
+				if s, err := strconv.Atoi(h.Get("Retry-After")); err != nil || s < 1 || s > 60 {
+					t.Error("Retry-After:", h.Get("Retry-After"))
+				}
+				return n
+			}
+		}
+		return -1
+	}
+	// A few more than the burst get through, because time passes.
+	about := func(what string, got, want int) {
+		t.Helper()
+		if got < want || got > want+want/4+2 {
+			t.Errorf("%s: stopped after %d, want about %d", what, got, want)
+		}
+	}
+	about("one address", until429("203.0.113.1", "GET", "/v1/nothing", "", ""), 100)
+	if n := until429("1.1.1.1, 203.0.113.1", "GET", "/v1/nothing", "", ""); n > 2 {
+		t.Error("a made-up address in front got round the limit:", n)
+	}
+	if code, _ := from("203.0.113.2", "GET", "/v1/status", "", ""); code != 200 {
+		t.Error("another address pays for it:", code)
+	}
+	for _, path := range []string{"/healthz", "/readyz"} {
+		if code, _ := from("203.0.113.1", "GET", path, "", ""); code != 200 {
+			t.Error(path, code)
+		}
+	}
+	if code, _ := from("203.0.113.1", "GET", "/v1/subscriptions", "", token); code != 200 {
+		t.Error("the operator is limited:", code)
+	}
+	now := time.Now()
+	ann, ben := g.Pass(annID, account.Receivers, now), g.Pass(benID, account.Receivers, now)
+	about("one account", until429("203.0.113.3", "GET", "/v1/subscriptions", "", ann), 20)
+	if code, _ := from("203.0.113.3", "GET", "/v1/subscriptions", "", ben); code != 200 {
+		t.Error("another account pays for it:", code)
+	}
+	_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+r.hook(func() {})+`"}`, ben)
+	about("checks", until429("203.0.113.4", "POST", "/v1/subscriptions/"+m["id"].(string)+"/confirm", "", ben), 5)
+}
+
+func TestOpenStreamsPerAddress(t *testing.T) {
+	r := newRig(t)
+	r.s.Proxy = true
+	open := func(address string) int {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", r.url+"/v1/live", nil)
+		req.Header.Set("X-Forwarded-For", address)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp.StatusCode
+	}
+	for i := range 30 {
+		if code := open("203.0.113.1"); code != 200 {
+			t.Fatal(i, code)
+		}
+	}
+	if code := open("203.0.113.1"); code != 503 {
+		t.Error("one more:", code)
+	}
+	if code := open("203.0.113.2"); code != 200 {
+		t.Error("another address:", code)
 	}
 }
