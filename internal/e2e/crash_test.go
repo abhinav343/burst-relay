@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"math/rand/v2"
 	"net"
+	"net/http"
 	"net/url"
 	"os"
 	"path/filepath"
@@ -363,6 +364,9 @@ func TestAlertsGoOutWithoutJaeger(t *testing.T) {
 		slices.Sort(all)
 		took[x.name] = all[len(all)/2]
 		y.whole(0)
+		// This test may hold a connection that it opened and never used. The
+		// relay would wait 5 s for it, as every web server in Go does.
+		http.DefaultClient.CloseIdleConnections()
 		began := time.Now()
 		y.relay.cmd.Process.Signal(os.Interrupt)
 		y.until("the end", 15*time.Second, func() bool { return !y.relay.Running() })
