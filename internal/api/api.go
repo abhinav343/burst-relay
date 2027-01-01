@@ -42,6 +42,9 @@ type Server struct {
 	slots chan struct{}
 }
 
+// wrongToken is the answer to everybody who may not come in, whatever the reason.
+const wrongToken = "wrong or missing token"
+
 type handler func(w http.ResponseWriter, r *http.Request) error
 
 // problem is an error the caller should see.
@@ -116,6 +119,10 @@ func (s *Server) wrap(h handler) http.Handler {
 			reply(w, p.status, map[string]string{"error": p.msg})
 		case errors.Is(err, store.ErrNotFound):
 			reply(w, 404, map[string]string{"error": "not found"})
+		case errors.Is(err, store.ErrTooMany):
+			reply(w, 409, map[string]string{"error": fmt.Sprintf("you already have %d receivers", store.MaxReceivers)})
+		case errors.Is(err, store.ErrRemoved):
+			reply(w, 401, map[string]string{"error": wrongToken})
 		case store.IsBadValue(err):
 			reply(w, 400, map[string]string{"error": "the request has a character that cannot be used"})
 		case r.Context().Err() != nil: // they hung up
@@ -136,7 +143,7 @@ func (s *Server) needToken(h handler) handler {
 		sum := sha256.Sum256([]byte(got))
 		if !ok || subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
 			w.Header().Set("WWW-Authenticate", "Bearer")
-			return bad(401, "wrong or missing token")
+			return bad(401, wrongToken)
 		}
 		return h(w, r)
 	}
@@ -427,7 +434,7 @@ func (s *Server) checkSub(q *subRequest) error {
 }
 
 func (s *Server) listSubs(w http.ResponseWriter, r *http.Request) error {
-	l, err := s.Store.Subscriptions(r.Context())
+	l, err := s.Store.Subscriptions(r.Context(), store.Who{Operator: true})
 	if err != nil {
 		return err
 	}
@@ -460,7 +467,7 @@ func (s *Server) addSub(w http.ResponseWriter, r *http.Request) error {
 	if q.Filter != nil {
 		f = *q.Filter
 	}
-	x, err := s.Store.AddSubscription(r.Context(), *q.Name, *q.URL, f, time.Now().UTC())
+	x, err := s.Store.AddSubscription(r.Context(), store.Who{Operator: true}, *q.Name, *q.URL, f, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -470,7 +477,7 @@ func (s *Server) addSub(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) getSub(w http.ResponseWriter, r *http.Request) error {
-	x, err := s.Store.Subscription(r.Context(), r.PathValue("id"))
+	x, err := s.Store.Subscription(r.Context(), store.Who{Operator: true}, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -488,7 +495,7 @@ func (s *Server) changeSub(w http.ResponseWriter, r *http.Request) error {
 	if err := s.checkSub(&q); err != nil {
 		return err
 	}
-	err := s.Store.ChangeSubscription(r.Context(), r.PathValue("id"), store.Change{Name: q.Name, URL: q.URL, Filter: q.Filter, Active: q.Active})
+	err := s.Store.ChangeSubscription(r.Context(), store.Who{Operator: true}, r.PathValue("id"), store.Change{Name: q.Name, URL: q.URL, Filter: q.Filter, Active: q.Active})
 	if err != nil {
 		return err
 	}
@@ -497,7 +504,7 @@ func (s *Server) changeSub(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) deleteSub(w http.ResponseWriter, r *http.Request) error {
-	if err := s.Store.DeleteSubscription(r.Context(), r.PathValue("id")); err != nil {
+	if err := s.Store.DeleteSubscription(r.Context(), store.Who{Operator: true}, r.PathValue("id")); err != nil {
 		return err
 	}
 	s.Hub.Tell()
@@ -506,7 +513,7 @@ func (s *Server) deleteSub(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) newSecret(w http.ResponseWriter, r *http.Request) error {
-	secret, err := s.Store.NewSecret(r.Context(), r.PathValue("id"))
+	secret, err := s.Store.NewSecret(r.Context(), store.Who{Operator: true}, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -515,7 +522,7 @@ func (s *Server) newSecret(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) testSub(w http.ResponseWriter, r *http.Request) error {
-	x, err := s.Store.Subscription(r.Context(), r.PathValue("id"))
+	x, err := s.Store.Subscription(r.Context(), store.Who{Operator: true}, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -528,16 +535,13 @@ func (s *Server) testSub(w http.ResponseWriter, r *http.Request) error {
 }
 
 func (s *Server) deliveries(w http.ResponseWriter, r *http.Request) error {
-	if _, err := s.Store.Subscription(r.Context(), r.PathValue("id")); err != nil {
-		return err
-	}
 	state := r.URL.Query().Get("state")
 	switch state {
 	case "", "pending", "done", "dead":
 	default:
 		return bad(400, "state must be pending, done or dead")
 	}
-	l, err := s.Store.Deliveries(r.Context(), r.PathValue("id"), state, 100)
+	l, err := s.Store.Deliveries(r.Context(), store.Who{Operator: true}, r.PathValue("id"), state, 100)
 	if err != nil {
 		return err
 	}
@@ -552,7 +556,7 @@ func (s *Server) tries(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	l, err := s.Store.Tries(r.Context(), id)
+	l, err := s.Store.Tries(r.Context(), store.Who{Operator: true}, id)
 	if err != nil {
 		return err
 	}
@@ -567,7 +571,7 @@ func (s *Server) again(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	if err := s.Store.SendAgain(r.Context(), id, time.Now().UTC()); err != nil {
+	if err := s.Store.SendAgain(r.Context(), store.Who{Operator: true}, id, time.Now().UTC()); err != nil {
 		return err
 	}
 	return reply(w, 202, map[string]string{"status": "queued"})

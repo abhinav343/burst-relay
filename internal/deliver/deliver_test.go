@@ -21,6 +21,8 @@ import (
 	"github.com/abhinav343/burst-relay/notice"
 )
 
+var op = store.Who{Operator: true}
+
 var (
 	bg    = context.Background()
 	quiet = slog.New(slog.NewTextHandler(io.Discard, nil))
@@ -56,7 +58,7 @@ func newRig(t *testing.T, change func(*Deliverer)) *rig {
 
 func (r *rig) sub(url string) store.Subscription {
 	r.Helper()
-	s, err := r.db.AddSubscription(bg, "x", url, filter.Filter{}, time.Now().UTC())
+	s, err := r.db.AddSubscription(bg, op, "x", url, filter.Filter{}, time.Now().UTC())
 	if err != nil {
 		r.Fatal(err)
 	}
@@ -88,7 +90,7 @@ func (r *rig) until(what string, f func() bool) {
 }
 
 func (r *rig) states(id string) (l []string) {
-	d, err := r.db.Deliveries(bg, id, "", 0)
+	d, err := r.db.Deliveries(bg, op, id, "", 0)
 	if err != nil {
 		r.Fatal(err)
 	}
@@ -176,7 +178,7 @@ func TestOneBadAlertDoesNotHoldBackTheRetraction(t *testing.T) {
 	r.alert("fermi:1", "initial")
 	r.alert("fermi:1", "retraction")
 	r.until("the retraction got through", func() bool { return slices.Equal(r.states(s.ID), []string{"done", "dead"}) })
-	d, _ := r.db.Deliveries(bg, s.ID, "dead", 0)
+	d, _ := r.db.Deliveries(bg, op, s.ID, "dead", 0)
 	if d[0].Attempts != refusals || d[0].LastError != "the receiver answered 422 cannot read this" {
 		t.Fatalf("%+v", d[0])
 	}
@@ -198,7 +200,7 @@ func TestSlowReceiverDoesNotHoldUpTheOthers(t *testing.T) {
 	if took := time.Since(start); took > 5*time.Second {
 		t.Errorf("took %v", took)
 	}
-	r.until("all written down", func() bool { x, _ := r.db.Subscription(bg, s.ID); return x.Sent == 30 })
+	r.until("all written down", func() bool { x, _ := r.db.Subscription(bg, op, s.ID); return x.Sent == 30 })
 }
 
 func TestGonePauses(t *testing.T) {
@@ -206,7 +208,7 @@ func TestGonePauses(t *testing.T) {
 	v := newReceiver(t, func(_ int, _ Payload, w http.ResponseWriter) { w.WriteHeader(410) })
 	s := r.sub(v.URL)
 	r.alert("fermi:1", "initial")
-	r.until("paused", func() bool { x, _ := r.db.Subscription(bg, s.ID); return !x.Active })
+	r.until("paused", func() bool { x, _ := r.db.Subscription(bg, op, s.ID); return !x.Active })
 	time.Sleep(200 * time.Millisecond)
 	if n := len(v.list()); n != 1 {
 		t.Fatalf("called %d times", n)

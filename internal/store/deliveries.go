@@ -51,14 +51,14 @@ func (s *Store) Active(ctx context.Context) ([]Subscription, error) {
 	return subscriptions(ctx, s.pool, `WHERE active`)
 }
 
-// Subscriptions lists all of them, with counts.
-func (s *Store) Subscriptions(ctx context.Context) ([]Subscription, error) {
-	return s.counted(ctx, ``)
+// Subscriptions lists the ones this person may see, with counts.
+func (s *Store) Subscriptions(ctx context.Context, who Who) ([]Subscription, error) {
+	return s.counted(ctx, `WHERE `+mine, who.args()...)
 }
 
 // Subscription gets one, with counts.
-func (s *Store) Subscription(ctx context.Context, id string) (Subscription, error) {
-	l, err := s.counted(ctx, `WHERE id = $1`, id)
+func (s *Store) Subscription(ctx context.Context, who Who, id string) (Subscription, error) {
+	l, err := s.counted(ctx, `WHERE `+mine+` AND id = $3`, who.args(id)...)
 	if err != nil {
 		return Subscription{}, err
 	}
@@ -91,13 +91,22 @@ func newSecret() string {
 }
 
 // AddSubscription stores a new subscription and gives it an id and a secret.
-func (s *Store) AddSubscription(ctx context.Context, name, url string, f filter.Filter, now time.Time) (Subscription, error) {
+func (s *Store) AddSubscription(ctx context.Context, who Who, name, url string, f filter.Filter, now time.Time) (Subscription, error) {
 	b := make([]byte, 8)
 	rand.Read(b)
 	x := Subscription{ID: "sub_" + hex.EncodeToString(b), Name: name, URL: url, Secret: newSecret(), Filter: f, Active: true, CreatedAt: now.UTC()}
-	_, err := s.pool.Exec(ctx, `INSERT INTO subscriptions (id, name, url, secret, filter, created_at) VALUES ($1,$2,$3,$4,$5,$6)`,
-		x.ID, x.Name, x.URL, x.Secret, x.Filter, x.CreatedAt)
-	return x, err
+	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		if err := mayAdd(ctx, tx, who); err != nil {
+			return err
+		}
+		_, err := tx.Exec(ctx, `INSERT INTO subscriptions (id, name, url, secret, filter, created_at, owner) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
+			x.ID, x.Name, x.URL, x.Secret, x.Filter, x.CreatedAt, who.Owner)
+		return err
+	})
+	if err != nil {
+		return Subscription{}, err
+	}
+	return x, nil
 }
 
 // Change says what to alter in a subscription. Nil leaves a field alone.
@@ -110,18 +119,21 @@ type Change struct {
 
 // ChangeSubscription alters a subscription. Alerts that arrive while it is
 // paused are not queued; ones that were already waiting go out when it resumes.
-func (s *Store) ChangeSubscription(ctx context.Context, id string, c Change) error {
+func (s *Store) ChangeSubscription(ctx context.Context, who Who, id string, c Change) error {
 	return found(s.pool.Exec(ctx, `UPDATE subscriptions SET
-		name = coalesce($2, name), url = coalesce($3, url), filter = coalesce($4, filter),
-		active = coalesce($5, active),
-		paused_reason = CASE WHEN $5 IS NULL THEN paused_reason WHEN $5 THEN '' ELSE 'paused by hand' END
-		WHERE id = $1`, id, c.Name, c.URL, c.Filter, c.Active))
+		name = coalesce($4, name), url = coalesce($5, url), filter = coalesce($6, filter),
+		active = coalesce($7, active),
+		paused_reason = CASE WHEN $7 IS NULL THEN paused_reason WHEN $7 THEN '' ELSE 'paused by hand' END
+		WHERE `+mine+` AND id = $3`, who.args(id, c.Name, c.URL, c.Filter, c.Active)...))
 }
 
 // NewSecret replaces the signing secret.
-func (s *Store) NewSecret(ctx context.Context, id string) (string, error) {
+func (s *Store) NewSecret(ctx context.Context, who Who, id string) (string, error) {
 	secret := newSecret()
-	return secret, found(s.pool.Exec(ctx, `UPDATE subscriptions SET secret = $2 WHERE id = $1`, id, secret))
+	if err := found(s.pool.Exec(ctx, `UPDATE subscriptions SET secret = $4 WHERE `+mine+` AND id = $3`, who.args(id, secret)...)); err != nil {
+		return "", err
+	}
+	return secret, nil
 }
 
 // Pause stops a subscription because of something the receiver said.
@@ -130,8 +142,8 @@ func (s *Store) Pause(ctx context.Context, id, reason string) error {
 }
 
 // DeleteSubscription removes a subscription and its deliveries. Alerts stay.
-func (s *Store) DeleteSubscription(ctx context.Context, id string) error {
-	return found(s.pool.Exec(ctx, `DELETE FROM subscriptions WHERE id = $1`, id))
+func (s *Store) DeleteSubscription(ctx context.Context, who Who, id string) error {
+	return found(s.pool.Exec(ctx, `DELETE FROM subscriptions WHERE `+mine+` AND id = $3`, who.args(id)...))
 }
 
 type tag interface{ RowsAffected() int64 }
@@ -274,8 +286,21 @@ type Delivery struct {
 	LastError  string     `json:"last_error,omitempty"`
 }
 
+// has returns ErrNotFound if the query finds nothing.
+func (s *Store) has(ctx context.Context, query string, args ...any) error {
+	var one int
+	err := s.pool.QueryRow(ctx, query, args...).Scan(&one)
+	if errors.Is(err, pgx.ErrNoRows) {
+		return ErrNotFound
+	}
+	return err
+}
+
 // Deliveries lists a subscription's history, newest first.
-func (s *Store) Deliveries(ctx context.Context, subID, state string, limit int) ([]Delivery, error) {
+func (s *Store) Deliveries(ctx context.Context, who Who, subID, state string, limit int) ([]Delivery, error) {
+	if err := s.has(ctx, `SELECT 1 FROM subscriptions WHERE `+mine+` AND id = $3`, who.args(subID)...); err != nil {
+		return nil, err
+	}
 	if limit <= 0 || limit > 500 {
 		limit = 100
 	}
@@ -302,7 +327,10 @@ type Try struct {
 }
 
 // Tries lists every attempt at a delivery.
-func (s *Store) Tries(ctx context.Context, id int64) ([]Try, error) {
+func (s *Store) Tries(ctx context.Context, who Who, id int64) ([]Try, error) {
+	if err := s.has(ctx, `SELECT 1 FROM deliveries d JOIN subscriptions s ON s.id = d.subscription_id WHERE `+mine+` AND d.id = $3`, who.args(id)...); err != nil {
+		return nil, err
+	}
 	rows, err := s.pool.Query(ctx, `SELECT n, at, took_ms, status, error FROM attempts WHERE delivery_id = $1 ORDER BY n`, id)
 	if err != nil {
 		return nil, err
@@ -314,10 +342,11 @@ func (s *Store) Tries(ctx context.Context, id int64) ([]Try, error) {
 }
 
 // SendAgain queues a finished delivery once more, with a fresh 24 hours.
-func (s *Store) SendAgain(ctx context.Context, id int64, now time.Time) error {
+func (s *Store) SendAgain(ctx context.Context, who Who, id int64, now time.Time) error {
 	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		var state string
-		err := tx.QueryRow(ctx, `SELECT state FROM deliveries WHERE id = $1 FOR UPDATE`, id).Scan(&state)
+		err := tx.QueryRow(ctx, `SELECT d.state FROM deliveries d JOIN subscriptions s ON s.id = d.subscription_id
+			WHERE `+mine+` AND d.id = $3 FOR UPDATE OF d`, who.args(id)...).Scan(&state)
 		if errors.Is(err, pgx.ErrNoRows) {
 			return ErrNotFound
 		}

@@ -51,7 +51,7 @@ func must[T any](t testing.TB) func(T, error) T {
 
 func TestSavingTwiceKeepsOne(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	in := []Incoming{msg(1, "fermi:1", "initial", nil), msg(2, "fermi:2", "initial", nil)}
 	if n := must[int](t)(s.Save(ctx, in, t0)); n != 2 {
 		t.Fatalf("saved %d", n)
@@ -60,7 +60,7 @@ func TestSavingTwiceKeepsOne(t *testing.T) {
 	if n := must[int](t)(s.Save(ctx, in, t0)); n != 1 {
 		t.Fatalf("saved %d the second time, want 1", n)
 	}
-	if d := must[[]Delivery](t)(s.Deliveries(ctx, sub.ID, "", 0)); len(d) != 3 {
+	if d := must[[]Delivery](t)(s.Deliveries(ctx, op, sub.ID, "", 0)); len(d) != 3 {
 		t.Fatalf("%d deliveries, want 3", len(d))
 	}
 }
@@ -76,7 +76,7 @@ func TestRebuiltTopicIsNotMistakenForOldAlerts(t *testing.T) {
 
 func TestRetractionFollowsWhateverTheFilterSays(t *testing.T) {
 	s := open(t)
-	sharp := must[Subscription](t)(s.AddSubscription(ctx, "sharp", "http://x", filter.Filter{MaxErrorDeg: p(1)}, t0))
+	sharp := must[Subscription](t)(s.AddSubscription(ctx, op, "sharp", "http://x", filter.Filter{MaxErrorDeg: p(1)}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{
 		msg(1, "fermi:1", "initial", p(0.5)), // wanted
 		msg(2, "fermi:2", "initial", p(9)),   // too vague
@@ -84,7 +84,7 @@ func TestRetractionFollowsWhateverTheFilterSays(t *testing.T) {
 		msg(4, "fermi:1", "retraction", nil), // follows 1
 		msg(5, "fermi:2", "retraction", nil), // was never sent
 	}, t0))
-	d := must[[]Delivery](t)(s.Deliveries(ctx, sharp.ID, "", 0))
+	d := must[[]Delivery](t)(s.Deliveries(ctx, op, sharp.ID, "", 0))
 	var got []string
 	for _, x := range d {
 		got = append(got, fmt.Sprintf("%s %v", x.AlertType, x.Followed))
@@ -153,7 +153,7 @@ func claim(t *testing.T, s *Store, sub Subscription, now time.Time) []Job {
 
 func TestClaimKeepsOrderWithinAnEvent(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil), msg(2, "fermi:1", "retraction", nil),
 		msg(3, "fermi:2", "initial", nil), msg(4, "", "initial", nil), msg(5, "", "initial", nil)}, t0))
 	jobs := claim(t, s, sub, t0)
@@ -183,7 +183,7 @@ func TestClaimKeepsOrderWithinAnEvent(t *testing.T) {
 
 func TestLateSenderCannotUndoANewerTry(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil)}, t0))
 	older := claim(t, s, sub, t0)
 	newer := claim(t, s, sub, t0.Add(31*time.Second)) // the first lease has run out
@@ -191,7 +191,7 @@ func TestLateSenderCannotUndoANewerTry(t *testing.T) {
 		t.Fatal(older, newer)
 	}
 	fail := Result{State: "dead", Status: 500}
-	state := func() string { return must[[]Delivery](t)(s.Deliveries(ctx, sub.ID, "", 10))[0].State }
+	state := func() string { return must[[]Delivery](t)(s.Deliveries(ctx, op, sub.ID, "", 10))[0].State }
 	// The older one gives up while the newer one is still trying.
 	if err := s.Finish(ctx, sub.ID, older[0], fail, t0.Add(32*time.Second)); err != nil || state() != "pending" {
 		t.Fatal("the older try ended the newer one:", err, state())
@@ -206,7 +206,7 @@ func TestLateSenderCannotUndoANewerTry(t *testing.T) {
 
 func TestARestartedRelayTakesItsWorkBack(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil)}, t0))
 	claim(t, s, sub, t0)
 	must[int64](t)(s.TakeBack(ctx, "someone else"))
@@ -223,7 +223,7 @@ func TestARestartedRelayTakesItsWorkBack(t *testing.T) {
 
 func TestTwoSendersNeverGetTheSameJob(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	var in []Incoming
 	for i := range int64(60) {
 		in = append(in, msg(i, fmt.Sprintf("fermi:%d", i), "initial", nil))
@@ -262,25 +262,25 @@ func TestTwoSendersNeverGetTheSameJob(t *testing.T) {
 
 func TestRecoveryPullsTheRestForward(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil), msg(2, "fermi:2", "initial", nil)}, t0))
 	jobs := claim(t, s, sub, t0)
 	for _, j := range jobs {
 		s.Finish(ctx, sub.ID, j, Result{State: "pending", NextAt: t0.Add(time.Hour), Status: 503, Error: "down"}, t0)
 	}
-	if x := must[Subscription](t)(s.Subscription(ctx, sub.ID)); x.FailingSince == nil || x.Waiting != 2 {
+	if x := must[Subscription](t)(s.Subscription(ctx, op, sub.ID)); x.FailingSince == nil || x.Waiting != 2 {
 		t.Fatalf("%+v", x)
 	}
 	if got := claim(t, s, sub, t0.Add(time.Minute)); len(got) != 0 {
 		t.Fatal("too early")
 	}
-	s.SendAgain(ctx, jobs[0].ID, t0.Add(time.Minute))
+	s.SendAgain(ctx, op, jobs[0].ID, t0.Add(time.Minute))
 	j := claim(t, s, sub, t0.Add(time.Minute))
 	s.Finish(ctx, sub.ID, j[0], Result{State: "done", Status: 200}, t0.Add(time.Minute))
 	if got := claim(t, s, sub, t0.Add(time.Minute)); len(got) != 1 {
 		t.Fatal("the other one should not wait an hour once the receiver is back")
 	}
-	if tr := must[[]Try](t)(s.Tries(ctx, jobs[0].ID)); len(tr) != 2 || tr[0].Status != 503 || tr[1].Status != 200 {
+	if tr := must[[]Try](t)(s.Tries(ctx, op, jobs[0].ID)); len(tr) != 2 || tr[0].Status != 503 || tr[1].Status != 200 {
 		t.Fatalf("%+v", tr)
 	}
 }
@@ -288,34 +288,34 @@ func TestRecoveryPullsTheRestForward(t *testing.T) {
 func TestSubscriptionLife(t *testing.T) {
 	s := open(t)
 	f := filter.Filter{Kinds: []string{"burst"}, Visible: &filter.Site{Lat: 1, Lon: 2}}
-	x := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", f, t0))
+	x := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", f, t0))
 	name, off := "b", false
-	if err := s.ChangeSubscription(ctx, x.ID, Change{Name: &name, Active: &off}); err != nil {
+	if err := s.ChangeSubscription(ctx, op, x.ID, Change{Name: &name, Active: &off}); err != nil {
 		t.Fatal(err)
 	}
-	got := must[Subscription](t)(s.Subscription(ctx, x.ID))
+	got := must[Subscription](t)(s.Subscription(ctx, op, x.ID))
 	if got.Name != "b" || got.Active || got.PausedReason != "paused by hand" || got.Filter.Visible == nil || got.URL != "http://x" {
 		t.Fatalf("%+v", got)
 	}
 	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", nil)}, t0))
-	if d := must[[]Delivery](t)(s.Deliveries(ctx, x.ID, "", 0)); len(d) != 0 {
+	if d := must[[]Delivery](t)(s.Deliveries(ctx, op, x.ID, "", 0)); len(d) != 0 {
 		t.Fatal("a paused subscription should not queue")
 	}
 	on, empty := true, filter.Filter{}
-	s.ChangeSubscription(ctx, x.ID, Change{Active: &on, Filter: &empty})
-	got = must[Subscription](t)(s.Subscription(ctx, x.ID))
+	s.ChangeSubscription(ctx, op, x.ID, Change{Active: &on, Filter: &empty})
+	got = must[Subscription](t)(s.Subscription(ctx, op, x.ID))
 	if !got.Active || got.PausedReason != "" || got.Filter.Visible != nil {
 		t.Fatalf("%+v", got)
 	}
-	secret := must[string](t)(s.NewSecret(ctx, x.ID))
+	secret := must[string](t)(s.NewSecret(ctx, op, x.ID))
 	if secret == x.Secret || must[[]Subscription](t)(s.Active(ctx))[0].Secret != secret {
 		t.Fatal("secret not replaced")
 	}
 	must[int](t)(s.Save(ctx, []Incoming{msg(2, "fermi:2", "initial", nil)}, t0))
-	if err := s.DeleteSubscription(ctx, x.ID); err != nil {
+	if err := s.DeleteSubscription(ctx, op, x.ID); err != nil {
 		t.Fatal(err)
 	}
-	for _, err := range []error{s.DeleteSubscription(ctx, x.ID), s.ChangeSubscription(ctx, "no", Change{}), s.SendAgain(ctx, 999, t0), s.Pause(ctx, "no", "")} {
+	for _, err := range []error{s.DeleteSubscription(ctx, op, x.ID), s.ChangeSubscription(ctx, op, "no", Change{}), s.SendAgain(ctx, op, 999, t0), s.Pause(ctx, "no", "")} {
 		if !errors.Is(err, ErrNotFound) {
 			t.Errorf("got %v", err)
 		}

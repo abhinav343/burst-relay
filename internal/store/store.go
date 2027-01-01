@@ -20,6 +20,7 @@ import (
 const (
 	lockWriter  = 0x6275727374 // "burst"
 	lockMigrate = lockWriter + 1
+	lockOwner   = 0x6f776e72 // "ownr", always together with the owner
 	// Channel is where PostgreSQL announces new alerts and deliveries.
 	Channel = "burst_relay"
 	// GiveUpAfter is how long the relay keeps trying to deliver an alert.
