@@ -24,7 +24,8 @@ export function circle(ra, dec, radius, steps = 90) {
   return out;
 }
 
-// galacticPlane is the circle 90 degrees from the north pole of the galaxy.
+// galacticPlane is the circle 90 degrees from the north pole of the galaxy, as
+// the Hipparcos catalogue gives it (ESA SP-1200, volume 1, section 1.5.3).
 export const galacticPlane = () => circle(192.85948, 27.12825, 90, 180);
 
 // splitPath cuts a line where it leaves the page on one side and comes back

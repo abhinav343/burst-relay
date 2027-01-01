@@ -166,5 +166,20 @@ NASA has clients for [Python, Node.js and Rust](https://gcn.nasa.gov/docs/client
 [Theodlz/gcn-kafka-client](https://github.com/Theodlz/gcn-kafka-client) reads the older XML alerts in Go and saves them as files.
 [Astro-COLIBRI](https://astro-colibri.science) and [AWARE](https://github.com/paiphs/AWARE) help people plan observations, which this doesn't.
 
-The alerts are NASA's and its partners'. NASA has not made, checked or approved this project. MIT licence; the two typefaces in
-`internal/web/static/fonts` are under the SIL Open Font License.
+## Thanks and sources
+
+**The alerts** come from NASA's [General Coordinates Network](https://gcn.nasa.gov) and from the missions and observatories that send them there. They are
+early results that nobody has reviewed yet. If you use them or pass them on, please do what
+[GCN asks](https://gcn.nasa.gov/docs/code-of-conduct): name GCN, link back to it, and cite Circulars with their records in
+[ADS](https://ui.adsabs.harvard.edu). NASA has not made, checked or approved this project. The examples in `notice/testdata` are made up.
+
+**The sky map** on the page uses Hammer's projection. The line of the Milky Way comes from the pole given in *The Hipparcos and Tycho Catalogues*
+([ESA SP-1200](https://www.cosmos.esa.int/web/hipparcos/catalogues), 1997, volume 1, section 1.5.3). Astropy served as the reference for the angles.
+
+**The software** it stands on: [franz-go](https://github.com/twmb/franz-go) for Kafka, [pgx](https://github.com/jackc/pgx) and
+[goose](https://github.com/pressly/goose) for [PostgreSQL](https://www.postgresql.org), [gRPC](https://grpc.io),
+[golang-jwt](https://github.com/golang-jwt/jwt), [Spring Boot](https://spring.io/projects/spring-boot) and [Caddy](https://caddyserver.com). Webhooks are signed the way
+[Standard Webhooks](https://www.standardwebhooks.com) describes. The typefaces are [Anybody](https://github.com/Etcetera-Type-Co/Anybody) and
+[Instrument Sans](https://github.com/Instrument/instrument-sans), both under the SIL Open Font License.
+
+My own code is under the [MIT licence](LICENSE). The licences of the Go libraries are in the relay's image under `/licences`.
