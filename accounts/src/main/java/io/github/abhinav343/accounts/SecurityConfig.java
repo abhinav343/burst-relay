@@ -1,15 +1,23 @@
 package io.github.abhinav343.accounts;
 
 import jakarta.servlet.DispatcherType;
+import jakarta.servlet.FilterChain;
+import jakarta.servlet.ServletException;
 import jakarta.servlet.http.HttpServletRequest;
 import jakarta.servlet.http.HttpServletResponse;
+import java.io.IOException;
 import java.net.http.HttpClient;
 import java.time.Duration;
+import java.time.InstantSource;
+import org.springframework.boot.web.servlet.FilterRegistrationBean;
 import org.springframework.context.annotation.Bean;
 import org.springframework.context.annotation.Configuration;
+import org.springframework.core.Ordered;
+import org.springframework.core.annotation.Order;
 import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.http.converter.FormHttpMessageConverter;
 import org.springframework.security.config.annotation.web.builders.HttpSecurity;
+import org.springframework.security.config.http.SessionCreationPolicy;
 import org.springframework.security.core.Authentication;
 import org.springframework.security.oauth2.client.OAuth2AuthorizedClient;
 import org.springframework.security.oauth2.client.endpoint.RestClientAuthorizationCodeTokenResponseClient;
@@ -24,12 +32,26 @@ import org.springframework.security.oauth2.core.http.converter.OAuth2AccessToken
 import org.springframework.security.web.SecurityFilterChain;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
+import org.springframework.web.filter.OncePerRequestFilter;
 
 /** Who may call what. */
 @Configuration
 class SecurityConfig {
+    /** What a script does with an API key. No cookie counts here, so no other site can make use of one either. */
+    @Bean
+    @Order(1)
+    SecurityFilterChain scripts(HttpSecurity http) throws Exception {
+        return http.securityMatcher("/account/keys/token")
+                .authorizeHttpRequests(a -> a.anyRequest().permitAll()) // the controller looks at the key
+                .sessionManagement(s -> s.sessionCreationPolicy(SessionCreationPolicy.STATELESS))
+                .csrf(c -> c.disable())
+                .requestCache(c -> c.disable())
+                .build();
+    }
+
     /** What a person in a browser can do. They prove who they are with the session cookie. */
     @Bean
+    @Order(2)
     SecurityFilterChain browsers(HttpSecurity http, OAuth2AuthorizedClientRepository tokens, AccountService accounts) throws Exception {
         var github = new RestTemplate(patient());
         github.setErrorHandler(new OAuth2ErrorResponseErrorHandler());
@@ -82,6 +104,35 @@ class SecurityConfig {
                 .userNameAttributeName("id")
                 .clientSettings(ClientRegistration.ClientSettings.builder().requireProofKey(true).build())
                 .build());
+    }
+
+    @Bean
+    Passes passes(Settings s) {
+        return new Passes(s.signingKey(), s.checkKeys(), InstantSource.system());
+    }
+
+    /** Comes before everything else, so that a flood costs us little. */
+    @Bean
+    FilterRegistrationBean<OncePerRequestFilter> limits() {
+        var guessing = new Limits(20, InstantSource.system()); // where somebody could try keys, or make us call GitHub
+        var rest = new Limits(120, InstantSource.system());
+        var filter = new FilterRegistrationBean<OncePerRequestFilter>(new OncePerRequestFilter() {
+            @Override
+            protected void doFilterInternal(HttpServletRequest request, HttpServletResponse answer, FilterChain next) throws ServletException, IOException {
+                var path = request.getRequestURI();
+                var which = path.startsWith("/oauth2/") || path.startsWith("/account/keys/token") ? guessing : rest;
+                var wait = which.waitFor(request.getRemoteAddr());
+                if (wait.isZero()) {
+                    next.doFilter(request, answer);
+                    return;
+                }
+                var seconds = wait.plusMillis(999).toSeconds();
+                answer.setHeader("Retry-After", String.valueOf(seconds));
+                Problems.write(answer, 429, "too many requests; try again in " + seconds + " s");
+            }
+        });
+        filter.setOrder(Ordered.HIGHEST_PRECEDENCE);
+        return filter;
     }
 
     @Bean

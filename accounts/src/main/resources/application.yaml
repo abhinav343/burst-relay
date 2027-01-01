@@ -2,6 +2,9 @@
 accounts:
   site: ${SITE}
   version: ${VERSION:dev}
+  relay: ${RELAY_URL}
+  signing-key: ${ACCOUNTS_SIGNING_KEY}
+  check-keys: ${ACCOUNTS_CHECK_KEYS}
   github:
     client-id: ${GITHUB_CLIENT_ID}
     client-secret: ${GITHUB_CLIENT_SECRET}

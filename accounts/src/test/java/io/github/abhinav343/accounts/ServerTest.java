@@ -12,6 +12,7 @@ import org.springframework.test.context.DynamicPropertySource;
 @SpringBootTest(webEnvironment = WebEnvironment.RANDOM_PORT)
 abstract class ServerTest {
     static final FakeGitHub GITHUB = new FakeGitHub();
+    static final FakeRelay RELAY = new FakeRelay();
     static final TestDatabase DATABASE = new TestDatabase();
 
     @LocalServerPort
@@ -30,6 +31,10 @@ abstract class ServerTest {
         r.add("GITHUB_CLIENT_SECRET", () -> FakeGitHub.SECRET);
         r.add("GITHUB_TOKEN_URL", () -> GITHUB.url("/login/oauth/access_token"));
         r.add("GITHUB_USER_URL", () -> GITHUB.url("/user"));
+        var keys = PassesTest.pair();
+        r.add("ACCOUNTS_SIGNING_KEY", () -> PassesTest.base64(keys.getPrivate()));
+        r.add("ACCOUNTS_CHECK_KEYS", () -> PassesTest.base64(keys.getPublic()));
+        r.add("RELAY_URL", RELAY::url);
         r.add("management.server.port", () -> 0);
     }
 
