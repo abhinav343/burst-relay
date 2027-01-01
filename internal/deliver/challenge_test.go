@@ -3,6 +3,7 @@ package deliver
 import (
 	"encoding/json"
 	"io"
+	"net"
 	"net/http"
 	"net/http/httptest"
 	"strconv"
@@ -85,6 +86,37 @@ func TestChallengeNeverGoesToPrivateNetworks(t *testing.T) {
 	err := (&Deliverer{Log: quiet}).Challenge(t.Context(), store.Subscription{URL: h.URL})
 	if !ErrPrivate(err) || asked {
 		t.Error(err, asked)
+	}
+}
+
+// The relay must not tell people what a server that is not theirs has said.
+func TestChallengeKeepsWhatItHeardToItself(t *testing.T) {
+	l, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer l.Close()
+	go func() {
+		for {
+			c, err := l.Accept()
+			if err != nil {
+				return
+			}
+			io.WriteString(c, "220 mail.inside.example ESMTP\r\n")
+			c.Close()
+		}
+	}()
+	tls := httptest.NewTLSServer(http.NotFoundHandler())
+	defer tls.Close()
+	d := &Deliverer{Log: quiet, AllowPrivate: true}
+	for url, want := range map[string]string{
+		"http://" + l.Addr().String(): "the receiver did not answer as a web server does",
+		"http://127.0.0.1:1":          "could not connect to the receiver",
+		tls.URL:                       "the receiver's HTTPS certificate is not valid",
+	} {
+		if err := d.Challenge(t.Context(), store.Subscription{URL: url}); err == nil || err.Error() != want {
+			t.Errorf("%s: got %q, want %q", url, err, want)
+		}
 	}
 }
 

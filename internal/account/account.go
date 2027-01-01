@@ -39,12 +39,12 @@ type Keys struct{ byName map[string]*ecdsa.PublicKey }
 // ParseKeys reads public keys in base64, with commas between them. More than
 // one is for the time when a key is being replaced.
 func ParseKeys(s string) (*Keys, error) {
-	if strings.TrimSpace(s) == "" {
-		return nil, nil
-	}
 	k := &Keys{map[string]*ecdsa.PublicKey{}}
 	for i, one := range strings.Split(s, ",") {
-		der, err := base64.StdEncoding.DecodeString(strings.TrimSpace(one))
+		if one = strings.TrimSpace(one); one == "" {
+			continue // a comma that was left over must not stop the relay
+		}
+		der, err := base64.StdEncoding.DecodeString(one)
 		if err != nil {
 			return nil, fmt.Errorf("key %d is not base64", i+1)
 		}
@@ -58,6 +58,9 @@ func ParseKeys(s string) (*Keys, error) {
 		}
 		sum := sha256.Sum256(der)
 		k.byName[hex.EncodeToString(sum[:8])] = ec
+	}
+	if len(k.byName) == 0 {
+		return nil, nil
 	}
 	return k, nil
 }

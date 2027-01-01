@@ -328,10 +328,11 @@ func TestTwoPeople(t *testing.T) {
 	if _, m, _ = r.call("GET", "/v1/subscriptions", "", ben); len(m["subscriptions"].([]any)) != 0 {
 		t.Error("ben sees", m)
 	}
-	if _, m, _ = r.call("GET", "/v1/subscriptions/"+id, "", ann); m["name"] != "dome" {
+	if _, m, _ = r.call("GET", "/v1/subscriptions/"+id, "", ann); m["name"] != "dome" || m["owner"] != nil {
 		t.Error("ann sees", m)
 	}
-	if _, m, _ = r.call("GET", "/v1/subscriptions", "", token); len(m["subscriptions"].([]any)) != 1 {
+	// The operator has to know whose receiver it is, to be able to block somebody.
+	if _, m, _ = r.call("GET", "/v1/subscriptions", "", token); len(m["subscriptions"].([]any)) != 1 || m["subscriptions"].([]any)[0].(map[string]any)["owner"] != annID {
 		t.Error("the operator sees", m)
 	}
 }
@@ -512,7 +513,24 @@ func TestLimits(t *testing.T) {
 		t.Error("another account pays for it:", code)
 	}
 	_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+r.hook(func() {})+`"}`, ben)
+	hook := m["url"].(string)
 	about("checks", until429("203.0.113.4", "POST", "/v1/subscriptions/"+m["id"].(string)+"/confirm", "", ben), 5)
+
+	// Whoever deletes the account and signs in again is somebody new to the
+	// relay, but the server they aim at is the same.
+	asked := 0
+	for i := range 9 {
+		pass := g.Pass(fmt.Sprintf("00000000-0000-0000-0000-%012d", i), account.Receivers, now)
+		_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+hook+`/`+fmt.Sprint(i)+`"}`, pass)
+		for range 5 {
+			if code, _ := from("203.0.113.5", "POST", "/v1/subscriptions/"+m["id"].(string)+"/confirm", "", pass); code == 200 {
+				asked++
+			}
+		}
+	}
+	if asked > 8 {
+		t.Errorf("new accounts had the same server asked %d more times", asked)
+	}
 }
 
 func TestOpenStreamsPerAddress(t *testing.T) {

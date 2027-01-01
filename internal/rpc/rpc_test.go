@@ -12,6 +12,7 @@ import (
 	"google.golang.org/grpc"
 	"google.golang.org/grpc/codes"
 	"google.golang.org/grpc/credentials/insecure"
+	healthpb "google.golang.org/grpc/health/grpc_health_v1"
 	"google.golang.org/grpc/metadata"
 	"google.golang.org/grpc/status"
 
@@ -27,6 +28,7 @@ type rig struct {
 	db   *store.Store
 	hub  *watch.Hub
 	c    pb.RelayServiceClient
+	cc   *grpc.ClientConn
 	stop func()
 	n    int64
 }
@@ -58,7 +60,7 @@ func newRig(t *testing.T, change func(*Server)) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(func() { cc.Close() })
-	r.c = pb.NewRelayServiceClient(cc)
+	r.c, r.cc = pb.NewRelayServiceClient(cc), cc
 	return r
 }
 
@@ -219,6 +221,23 @@ func TestListGetStatus(t *testing.T) {
 	st, err := r.c.GetStatus(c, &pb.GetStatusRequest{})
 	if err != nil || st.Notices != 2 || st.Line != "live" {
 		t.Fatal(st, err)
+	}
+}
+
+func TestEveryKindOfStreamIsCounted(t *testing.T) {
+	r := newRig(t, func(s *Server) { s.Proxy = true })
+	refused := 0
+	for range 31 {
+		w, err := healthpb.NewHealthClient(r.cc).Watch(metadata.AppendToOutgoingContext(t.Context(), "x-forwarded-for", "203.0.113.4"), &healthpb.HealthCheckRequest{})
+		if err != nil {
+			t.Fatal(err)
+		}
+		if _, err := w.Recv(); status.Code(err) == codes.ResourceExhausted {
+			refused++
+		}
+	}
+	if refused != 1 {
+		t.Errorf("%d of 31 health streams were refused, want 1", refused)
 	}
 }
 

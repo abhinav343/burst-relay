@@ -14,6 +14,7 @@ import (
 	"log/slog"
 	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
@@ -48,6 +49,7 @@ type Server struct {
 	asks    *limit.Limiter // for each address
 	manages *limit.Limiter // for each account
 	sends   *limit.Limiter // what makes the relay call somebody at once, for each account
+	targets *limit.Limiter // the same, for each server that is called
 }
 
 // wrongToken is the answer to everybody who may not come in, whatever the reason.
@@ -73,7 +75,8 @@ func (s *Server) Handler() http.Handler {
 		s.Idle = 15 * time.Second
 	}
 	s.start, s.slots = time.Now(), limit.NewSlots(200, 30)
-	s.asks, s.manages, s.sends = limit.New(300, 100), limit.New(60, 20), limit.New(1, 5)
+	s.asks, s.manages = limit.New(300, 100), limit.New(60, 20)
+	s.sends, s.targets = limit.New(1, 5), limit.New(5, 10)
 	mux := http.NewServeMux()
 	free := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
 	open := func(pattern string, h handler) { free(pattern, s.paced(h)) }
@@ -611,13 +614,29 @@ func (s *Server) newSecret(w http.ResponseWriter, r *http.Request, who store.Who
 	return reply(w, 200, map[string]string{"secret": secret})
 }
 
+// mayCall limits what makes the relay call a server at once. The server counts
+// too, and not only the account: a deleted account can be made again.
+func (s *Server) mayCall(w http.ResponseWriter, who store.Who, to string) error {
+	if who.Operator {
+		return nil
+	}
+	if err := slow(w, s.sends, who.Owner); err != nil {
+		return err
+	}
+	u, err := url.Parse(to)
+	if err != nil {
+		return err
+	}
+	return slow(w, s.targets, strings.ToLower(u.Hostname()))
+}
+
 // confirmSub sends a new receiver the check, and lets it in if it answers.
 func (s *Server) confirmSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	x, err := s.Store.Subscription(r.Context(), who, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
-	if err := slow(w, s.sends, who.Owner); err != nil {
+	if err := s.mayCall(w, who, x.URL); err != nil {
 		return err
 	}
 	if err := s.Deliver.Challenge(r.Context(), x); err != nil {
@@ -638,7 +657,7 @@ func (s *Server) testSub(w http.ResponseWriter, r *http.Request, who store.Who) 
 	if x.ConfirmedAt == nil {
 		return store.ErrUnconfirmed
 	}
-	if err := slow(w, s.sends, who.Owner); err != nil {
+	if err := s.mayCall(w, who, x.URL); err != nil {
 		return err
 	}
 	status, took, err := s.Deliver.Test(r.Context(), x)

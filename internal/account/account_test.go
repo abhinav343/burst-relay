@@ -96,6 +96,19 @@ func TestParseKeys(t *testing.T) {
 	if _, err := (*Keys)(nil).Check(accounttest.New(t).Pass(ann, Receivers, now), now); err == nil {
 		t.Error("a pass was good although accounts are off")
 	}
+	good := accounttest.New(t)
+	for _, s := range []string{"," + good.Public(), good.Public() + " ,", ",," + good.Public() + ",,"} { // somebody took a key out by hand
+		k, err := ParseKeys(s)
+		if err != nil {
+			t.Fatal("a comma too many stops the relay:", err)
+		}
+		if _, err := k.Check(good.Pass(ann, Receivers, now), now); err != nil {
+			t.Error(err)
+		}
+	}
+	if k, err := ParseKeys(" , "); k != nil || err != nil {
+		t.Error("only commas are no keys:", k, err)
+	}
 	p384, _ := ecdsa.GenerateKey(elliptic.P384(), rand.Reader)
 	der, _ := x509.MarshalPKIXPublicKey(&p384.PublicKey)
 	private, _ := x509.MarshalPKCS8PrivateKey(accounttest.New(t).Key)

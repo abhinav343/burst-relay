@@ -69,6 +69,11 @@ func New(s *Server) (g *grpc.Server, stop func()) {
 			if err := s.slow(out.Context()); err != nil {
 				return err
 			}
+			back, ok := s.slots.Take(s.address(out.Context()))
+			if !ok {
+				return status.Error(codes.ResourceExhausted, "too many open streams")
+			}
+			defer back()
 			return next(srv, out)
 		}),
 	)
@@ -161,11 +166,6 @@ func (s *Server) Watch(req *pb.WatchRequest, out grpc.ServerStreamingServer[pb.W
 	if req.AfterSeq < 0 {
 		return status.Error(codes.InvalidArgument, "after_seq must not be negative")
 	}
-	back, ok := s.slots.Take(s.address(out.Context()))
-	if !ok {
-		return status.Error(codes.ResourceExhausted, "too many open streams")
-	}
-	defer back()
 	ctx, cancel := context.WithCancelCause(out.Context())
 	defer cancel(nil)
 	closing := status.Error(codes.Unavailable, "the relay is shutting down; connect again with the last seq you had")

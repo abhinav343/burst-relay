@@ -17,6 +17,7 @@ import (
 // Subscription is one receiver and what it wants.
 type Subscription struct {
 	ID           string        `json:"id"`
+	Owner        string        `json:"owner,omitempty"` // only the operator gets to see it
 	Name         string        `json:"name"`
 	URL          string        `json:"url"`
 	Secret       string        `json:"-"`
@@ -36,13 +37,13 @@ type querier interface {
 }
 
 func subscriptions(ctx context.Context, q querier, where string, args ...any) ([]Subscription, error) {
-	rows, err := q.Query(ctx, `SELECT id, name, url, secret, filter, active, paused_reason, failing_since, created_at, confirmed_at
+	rows, err := q.Query(ctx, `SELECT id, owner, name, url, secret, filter, active, paused_reason, failing_since, created_at, confirmed_at
 		FROM subscriptions `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (x Subscription, err error) {
-		err = r.Scan(&x.ID, &x.Name, &x.URL, &x.Secret, &x.Filter, &x.Active, &x.PausedReason, &x.FailingSince, &x.CreatedAt, &x.ConfirmedAt)
+		err = r.Scan(&x.ID, &x.Owner, &x.Name, &x.URL, &x.Secret, &x.Filter, &x.Active, &x.PausedReason, &x.FailingSince, &x.CreatedAt, &x.ConfirmedAt)
 		return x, err
 	})
 }
@@ -54,12 +55,12 @@ func (s *Store) Active(ctx context.Context) ([]Subscription, error) {
 
 // Subscriptions lists the ones this person may see, with counts.
 func (s *Store) Subscriptions(ctx context.Context, who Who) ([]Subscription, error) {
-	return s.counted(ctx, `WHERE `+mine, who.args()...)
+	return s.counted(ctx, who, `WHERE `+mine, who.args()...)
 }
 
 // Subscription gets one, with counts.
 func (s *Store) Subscription(ctx context.Context, who Who, id string) (Subscription, error) {
-	l, err := s.counted(ctx, `WHERE `+mine+` AND id = $3`, who.args(id)...)
+	l, err := s.counted(ctx, who, `WHERE `+mine+` AND id = $3`, who.args(id)...)
 	if err != nil {
 		return Subscription{}, err
 	}
@@ -69,12 +70,15 @@ func (s *Store) Subscription(ctx context.Context, who Who, id string) (Subscript
 	return l[0], nil
 }
 
-func (s *Store) counted(ctx context.Context, where string, args ...any) ([]Subscription, error) {
+func (s *Store) counted(ctx context.Context, who Who, where string, args ...any) ([]Subscription, error) {
 	subs, err := subscriptions(ctx, s.pool, where, args...)
 	if err != nil {
 		return nil, err
 	}
 	for i := range subs {
+		if !who.Operator {
+			subs[i].Owner = ""
+		}
 		err := s.pool.QueryRow(ctx, `SELECT count(*) FILTER (WHERE state = 'pending'), count(*) FILTER (WHERE state = 'done'),
 			count(*) FILTER (WHERE state = 'dead') FROM deliveries WHERE subscription_id = $1`, subs[i].ID).
 			Scan(&subs[i].Waiting, &subs[i].Sent, &subs[i].Dead)

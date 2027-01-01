@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -180,9 +181,17 @@ func plain(err error) error {
 	case errors.As(err, &ne) && ne.Timeout():
 		return errors.New("the receiver took too long")
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err
+	// The rest gets fixed words, because Go's own can hold a piece of what the
+	// other side said.
+	var cert *tls.CertificateVerificationError
+	var op *net.OpError
+	switch {
+	case errors.As(err, &cert):
+		return errors.New("the receiver's HTTPS certificate is not valid")
+	case errors.As(err, &op) && op.Op == "dial":
+		return errors.New("could not connect to the receiver")
+	case errors.As(err, &op), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("the receiver hung up without an answer")
 	}
-	return fmt.Errorf("could not reach the receiver: %s", oneLine(err.Error()))
+	return errors.New("the receiver did not answer as a web server does")
 }
