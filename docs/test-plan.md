@@ -27,6 +27,9 @@
 | The relay is aimed at a stranger's server | a receiver that does not answer the check, answers wrongly, or repeats the request gets no alert |
 | Signing in breaks, and alerts with it | stop accounts while alerts arrive, and start the relay without it |
 | A deleted account leaves something behind | its receivers, keys and open sessions must all be gone, also after a restored backup |
+| A restore that goes wrong leaves the relay stopped | look at the database while it is swapped, and break the line to the server in the middle; the relay must run again each time |
+| Strangers fill the memory of accounts | open the sign-in's last step many times without having begun it; no session may be left |
+| Somebody misuses the relay and comes back | block them, sign in again, restore a backup from before, and sign in once more |
 | Two requests at once get round a limit | eight new keys or receivers at the same moment must give five |
 | One person uses up the relay | 30 guesses in a row, and more streams than allowed |
 

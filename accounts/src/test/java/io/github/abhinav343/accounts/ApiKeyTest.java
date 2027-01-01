@@ -53,6 +53,8 @@ class ApiKeyTest extends ServerTest {
         assertThat(ben.send("DELETE", path, null).statusCode()).isEqualTo(404);
         assertThat(exchange(key)).isEqualTo(200);
         assertThat(ann.send("DELETE", path, null).statusCode()).isEqualTo(204);
+        // backup.sh reads this list, so that a deleted key stays deleted when an older backup comes back.
+        assertThat(db.sql("SELECT count(*) FROM removed_keys WHERE ? LIKE '%' || id").param(path).query(Long.class).single()).isEqualTo(1);
         assertThat(exchange(key)).isEqualTo(401);
         assertThat(log).doesNotContain("brk_").doesNotContain("eyJ");
     }

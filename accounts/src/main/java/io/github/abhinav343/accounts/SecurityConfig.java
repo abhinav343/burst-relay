@@ -30,6 +30,10 @@ import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepo
 import org.springframework.security.oauth2.core.AuthorizationGrantType;
 import org.springframework.security.oauth2.core.http.converter.OAuth2AccessTokenResponseHttpMessageConverter;
 import org.springframework.security.web.SecurityFilterChain;
+import org.springframework.security.web.authentication.AuthenticationFailureHandler;
+import org.springframework.security.web.authentication.AuthenticationSuccessHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationFailureHandler;
+import org.springframework.security.web.authentication.SimpleUrlAuthenticationSuccessHandler;
 import org.springframework.web.client.RestClient;
 import org.springframework.web.client.RestTemplate;
 import org.springframework.web.filter.OncePerRequestFilter;
@@ -72,8 +76,8 @@ class SecurityConfig {
                         .authorizedClientRepository(tokens)
                         .tokenEndpoint(t -> t.accessTokenResponseClient(codes))
                         .userInfoEndpoint(u -> u.userService(new GitHubSignIn(users, accounts)))
-                        .defaultSuccessUrl("/#send", true)
-                        .failureUrl("/?signin=failed#send"))
+                        .successHandler(signedIn())
+                        .failureHandler(notSignedIn()))
                 .logout(l -> l.logoutUrl("/account/sign-out").logoutSuccessHandler((_, answer, _) -> answer.setStatus(204)))
                 .csrf(c -> c.spa()) // another site can make a browser send the cookie, but not read XSRF-TOKEN and repeat it in a header
                 .requestCache(c -> c.disable()) // or looking would already start a session
@@ -81,6 +85,24 @@ class SecurityConfig {
                         .authenticationEntryPoint((_, answer, _) -> Problems.write(answer, 401, "sign in first"))
                         .accessDeniedHandler((_, answer, _) -> Problems.write(answer, 403, "this did not come from the page; load it again")))
                 .build();
+    }
+
+    /** Sessions are short, see application.yaml, until somebody has signed in. */
+    private static AuthenticationSuccessHandler signedIn() {
+        return new SimpleUrlAuthenticationSuccessHandler("/#send") {
+            @Override
+            public void onAuthenticationSuccess(HttpServletRequest request, HttpServletResponse answer, Authentication who) throws IOException, ServletException {
+                request.getSession().setMaxInactiveInterval((int) Duration.ofHours(8).toSeconds());
+                super.onAuthenticationSuccess(request, answer, who);
+            }
+        };
+    }
+
+    /** Spring would start a session here to remember what went wrong, and anybody could fill our memory with those. */
+    private static AuthenticationFailureHandler notSignedIn() {
+        var h = new SimpleUrlAuthenticationFailureHandler("/?signin=failed#send");
+        h.setAllowSessionCreation(false);
+        return h;
     }
 
     /** Nobody we call gets more than ten seconds, or their slow day would use up our threads. */
@@ -119,7 +141,7 @@ class SecurityConfig {
         var filter = new FilterRegistrationBean<OncePerRequestFilter>(new OncePerRequestFilter() {
             @Override
             protected void doFilterInternal(HttpServletRequest request, HttpServletResponse answer, FilterChain next) throws ServletException, IOException {
-                var path = request.getRequestURI();
+                var path = request.getServletPath(); // decoded, or writing one letter as %6f would get round this
                 var which = path.startsWith("/oauth2/") || path.startsWith("/account/keys/token") ? guessing : rest;
                 var wait = which.waitFor(request.getRemoteAddr());
                 if (wait.isZero()) {

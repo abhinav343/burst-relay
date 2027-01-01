@@ -13,6 +13,7 @@ pg=${PG:-docker compose exec -T db} # how to run PostgreSQL's programs
 db=${DB:-burst}
 user=${DB_USER:-burst}
 identity=${IDENTITY_URL:-http://169.254.169.254/metadata/identity/oauth2/token?api-version=2018-02-01&resource=https%3A%2F%2Fstorage.azure.com%2F}
+keep=30 # days, as long as the private store keeps a backup
 store=$(sed -n 's/^BACKUP_URL=//p' .env)
 
 fail() { echo "backup.sh: $*" >&2; exit 1; }
@@ -39,6 +40,33 @@ checked() {
 sql() { $pg psql -U "$user" -v ON_ERROR_STOP=1 -Atq "$@"; }
 has() { [ "$(sql -d "$1" -c "SELECT to_regclass('$2') IS NOT NULL")" = t ]; }
 
+# carry TABLE COLUMNS: takes a list of what is gone from the old database to the
+# new one. Nothing is in such a list but numbers.
+carry() {
+  has "$new" "$1" || return 0
+  rows=$(sql -d "$db" -c "SELECT format('INSERT INTO $1 VALUES (%L, %L) ON CONFLICT DO NOTHING;', $2) FROM $1") ||
+    echo "backup.sh: the old database does not say what is in $1, so look at who and what came back with the backup" >&2
+  printf '%s\n' "$rows" | sql -d "$new"
+}
+
+# finish ends a restore, whether it worked or not.
+finish() {
+  code=$?
+  trap - EXIT
+  trap '' HUP INT TERM
+  docker compose up --detach || { code=1; echo "backup.sh: THE RELAY IS STOPPED. Start it with: docker compose up --detach" >&2; }
+  if swapped=$(sql -d postgres -c "SELECT count(*) FROM pg_database WHERE datname = '$before'"); then
+    if [ "$swapped" = 1 ]; then
+      echo "$name is in use. The database from before is called $before and is deleted after $keep days"
+      [ $code = 0 ] || echo "backup.sh: but not everything after that worked, see above" >&2
+    else
+      $pg dropdb -U "$user" --if-exists --force "$new" || true
+      echo "backup.sh: this did not work, so the relay goes on with the database it had" >&2
+    fi
+  fi
+  exit $code
+}
+
 case ${1:-} in
 save)
   name=burst-$(date -u +%Y%m%dT%H%M%SZ).dump
@@ -53,6 +81,15 @@ save)
   chmod 644 state/backup.txt.new
   mv state/backup.txt.new state/backup.txt
   echo "saved $name, $(wc -c < "$tmp") bytes"
+  # People were told that what they delete is also gone from the copies, and
+  # that goes for the ones on this server too.
+  oldest=$(date -u -d "$keep days ago" +%Y%m%d)
+  for copy in burst-[0-9]*.dump; do
+    day=${copy#burst-}
+    if [ -f "$copy" ] && [ "${day%%T*}" -lt "$oldest" ]; then rm "$copy"; fi
+  done
+  sql -d postgres -c "SELECT datname FROM pg_database WHERE datname ~ '^${db}_before_[0-9]{8}_[0-9]{6}\$' AND substr(datname, length('${db}_before_') + 1, 8) < '$oldest'" |
+    while read -r old; do $pg dropdb -U "$user" "$old" < /dev/null; done
   ;;
 list)
   azure "$store?restype=container&comp=list" | grep -o '<Name>[^<]*</Name>' | sed 's/<[^>]*>//g' | sort
@@ -80,19 +117,25 @@ restore)
   before=${db}_before_$(date -u +%Y%m%d_%H%M%S)
   $pg createdb -U "$user" "$new"
   $pg pg_restore -U "$user" -d "$new" --exit-on-error --no-owner < "$2" || { $pg dropdb -U "$user" "$new"; fail "$2 cannot be restored, so nothing was changed"; }
+  name=$2
+  # Whatever happens from here on, the relay must not stay stopped.
+  trap finish EXIT
+  trap 'exit 1' HUP INT TERM
   docker compose --profile accounts stop relay accounts
-  # Whoever deleted their account after this backup was made must not come back
-  # with it. Nothing is left of them but a number that says they are gone.
-  if has "$new" removed_owners; then
-    gone=$(sql -d "$db" -c "SELECT format('INSERT INTO removed_owners VALUES (%L, %L) ON CONFLICT DO NOTHING;', owner, removed_at) FROM removed_owners") ||
-      echo "backup.sh: the old database does not say who deleted their account since, so they may be back" >&2
-    printf '%s\n' "$gone" "DELETE FROM subscriptions WHERE owner IN (SELECT owner FROM removed_owners);" | sql -d "$new"
-    if has "$new" accounts.accounts; then sql -d "$new" -c "DELETE FROM accounts.accounts WHERE id::text IN (SELECT owner FROM removed_owners)"; fi
+  # What was deleted after this backup was made must not come back with it.
+  carry removed_owners "owner, removed_at"
+  carry accounts.removed_keys "id, removed_at"
+  carry accounts.blocked "github_id, blocked_at"
+  if has "$new" removed_owners; then sql -d "$new" -c "DELETE FROM subscriptions WHERE owner IN (SELECT owner FROM removed_owners)"; fi
+  if has "$new" accounts.blocked; then
+    sql -d "$new" -c "DELETE FROM accounts.accounts WHERE id::text IN (SELECT owner FROM removed_owners) OR github_id IN (SELECT github_id FROM accounts.blocked)" \
+      -c "DELETE FROM accounts.api_keys WHERE id IN (SELECT id FROM accounts.removed_keys)"
   fi
-  sql -d postgres -c "ALTER DATABASE \"$db\" RENAME TO \"$before\"" -c "ALTER DATABASE \"$new\" RENAME TO \"$db\""
+  # A database cannot be renamed while somebody is looking at it. Both names
+  # change in one step, or neither does.
+  sql -d postgres -c "SELECT pg_terminate_backend(pid) FROM pg_stat_activity WHERE datname = '$db'" > /dev/null
+  sql -d postgres -c "ALTER DATABASE \"$db\" RENAME TO \"$before\"; ALTER DATABASE \"$new\" RENAME TO \"$db\""
   if grep -q '^ACCOUNTS_DB_PASSWORD=.' .env; then ./accounts-db.sh; fi
-  docker compose up --detach
-  echo "$2 is in use. The database from before is called $before"
   ;;
 *)
   fail "usage: backup.sh save | list | fetch NAME | try NAME | restore NAME"

@@ -48,6 +48,9 @@ class LimitsTest extends ServerTest {
         }
         assertThat(refused).isBetween(8, 10);
         assertThat(b.get("/oauth2/authorization/github").statusCode()).isEqualTo(429); // the same count
+        for (var path : new String[] {"/%6fauth2/authorization/github", "//oauth2/authorization/github", "/oauth2;x/authorization/github"}) { // written in another way
+            assertThat(b.get(path).statusCode()).as(path).isIn(400, 429);
+        }
         assertThat(b.get("/account/version").statusCode()).isEqualTo(200);
         assertThat(browser().get("/oauth2/authorization/github").statusCode()).isEqualTo(302);
     }

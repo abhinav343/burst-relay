@@ -71,6 +71,7 @@ which NASA still holds. Set `GCN_ONLY_NEW=yes` if you don't want them.
 
 ```
 export BURST_TOKEN=...        # your own relay; on somebody else's, set BURST_KEY to an API key from its page
+export BURST_URL=...          # where the relay is, if it is not on this computer
 echo '{"kinds":["burst"],"max_error_deg":5,"visible":{"lat":32.8,"lon":79.0,"min_alt_deg":30,"max_sun_deg":-12,"within_hours":6}}' > tonight.json
 burstctl sub add -name "my telescope" -url https://example.com/hook -filter tonight.json
 ```

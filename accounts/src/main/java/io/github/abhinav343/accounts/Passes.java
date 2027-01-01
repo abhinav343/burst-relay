@@ -54,6 +54,9 @@ final class Passes {
             signer.update(new byte[] {1});
             var signed = signer.sign();
             for (var one : checkKeys.split(",")) {
+                if (one.isBlank()) {
+                    continue; // a comma that was left over, which the relay lets pass too
+                }
                 var der = Base64.getDecoder().decode(one.strip());
                 signer.initVerify(KeyFactory.getInstance("EC").generatePublic(new X509EncodedKeySpec(der)));
                 signer.update(new byte[] {1});

@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import tempfile
 import threading
+import time
 import unittest
 import urllib.parse
 import uuid
@@ -25,13 +26,17 @@ DEPLOY = pathlib.Path(__file__).parent.parent / "deploy"
 DB = os.environ.get("TEST_DATABASE_URL", "")
 PG = os.environ.get("TEST_PG", "env")
 TABLES = """CREATE TABLE notices (seq bigserial PRIMARY KEY, received_at timestamptz NOT NULL, raw text NOT NULL);
-CREATE TABLE subscriptions (id text PRIMARY KEY, owner text NOT NULL DEFAULT '');
+CREATE TABLE subscriptions (id text PRIMARY KEY, owner text NOT NULL DEFAULT '', url text NOT NULL DEFAULT '');
 CREATE TABLE removed_owners (owner text PRIMARY KEY, removed_at timestamptz NOT NULL);
 INSERT INTO notices (received_at, raw) SELECT '2027-01-05 10:00Z', repeat(md5(i::text), 20) FROM generate_series(1, 3000) i;
 INSERT INTO subscriptions VALUES ('a'), ('b');"""
 ANN, BEN = "00000000-0000-0000-0000-00000000000a", "00000000-0000-0000-0000-00000000000b"
-ACCOUNTS = f"""CREATE TABLE accounts.accounts (id uuid PRIMARY KEY);
-INSERT INTO accounts.accounts VALUES ('{ANN}'), ('{BEN}');"""
+KEY1, KEY2 = "00000000-0000-0000-0000-0000000000c1", "00000000-0000-0000-0000-0000000000c2"
+# The same tables as the real ones, so that the scripts and accounts cannot drift apart.
+ACCOUNTS = f"""SET search_path = accounts;
+{(DEPLOY.parent / "accounts/src/main/resources/db/migration/V1__start.sql").read_text()}
+INSERT INTO accounts VALUES ('{ANN}', 101, 'ann', '2027-01-05Z'), ('{BEN}', 102, 'ben', '2027-01-05Z');
+INSERT INTO api_keys VALUES ('{KEY1}', '{BEN}', 'one', 'brk_1', '1', '2027-01-05Z'), ('{KEY2}', '{BEN}', 'two', 'brk_2', '2', '2027-01-05Z');"""
 
 
 class Azure(http.server.ThreadingHTTPServer):
@@ -88,7 +93,7 @@ class Backup(unittest.TestCase):
         self.db = "backup_test_" + uuid.uuid4().hex[:8]
         self.dir = pathlib.Path(tempfile.mkdtemp())
         self.addCleanup(shutil.rmtree, self.dir)
-        for f in ("backup.sh", "accounts-db.sh"):
+        for f in ("backup.sh", "accounts-db.sh", "block.sh"):
             shutil.copy(DEPLOY / f, self.dir)
         (self.dir / "bin").mkdir()
         (self.dir / "bin/docker").write_text('#!/bin/sh\necho "$@" >> "$LOGDIR/calls"\n')
@@ -113,7 +118,7 @@ class Backup(unittest.TestCase):
 
     def drop_all(self):
         for db in self.databases():
-            self.sql("postgres", f"DROP DATABASE {db}")
+            self.sql("postgres", f"DROP DATABASE {db} WITH (FORCE)")
 
     def sql(self, db, text, ok=True):
         r = subprocess.run([*shlex.split(self.env["PG"]), "psql", "-U", self.env["DB_USER"], "-d", db, "-v", "ON_ERROR_STOP=1", "-Atq"],
@@ -191,8 +196,17 @@ class Backup(unittest.TestCase):
         [name] = self.azure.files
         self.assertEqual(self.run_it("fetch", name).returncode, 0)
         self.sql(self.db, "DELETE FROM notices; " + " ".join(more))
+        # Somebody is looking at the damaged database in another window.
+        looking = subprocess.Popen([*shlex.split(self.env["PG"]), "psql", "-U", self.env["DB_USER"], "-d", self.db, "-c", "SELECT pg_sleep(60)"],
+                                   stdin=subprocess.DEVNULL, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+        self.addCleanup(looking.wait)
+        self.addCleanup(looking.kill)
+        for _ in range(100):
+            if self.sql("postgres", f"SELECT count(*) FROM pg_stat_activity WHERE datname = '{self.db}'") == "1":
+                break
+            time.sleep(0.1)
         r = self.run_it("restore", name)
-        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
         self.assertEqual(self.sql(self.db, "SELECT count(*) FROM notices"), "3000")
         self.assertEqual(len(self.databases()), 2, "the one from before should still be there")
         calls = (self.dir / "calls").read_text().splitlines()
@@ -205,7 +219,9 @@ class Backup(unittest.TestCase):
         self.as_accounts(ACCOUNTS)
         self.sql(self.db, f"INSERT INTO subscriptions VALUES ('c', '{ANN}'), ('d', '{BEN}')")
         # Ann deletes her account after the backup was made.
-        self.restored(f"DELETE FROM subscriptions WHERE owner = '{ANN}'; DELETE FROM accounts.accounts WHERE id = '{ANN}'; INSERT INTO removed_owners VALUES ('{ANN}', now());")
+        self.restored(f"DELETE FROM subscriptions WHERE owner = '{ANN}'; DELETE FROM accounts.accounts WHERE id = '{ANN}'; INSERT INTO removed_owners VALUES ('{ANN}', now());",
+                      f"DELETE FROM accounts.api_keys WHERE id = '{KEY1}'; INSERT INTO accounts.removed_keys VALUES ('{KEY1}', now());")
+        self.assertEqual(self.as_accounts("SELECT id FROM accounts.api_keys"), KEY2, "a deleted key works again")
         self.assertEqual(self.as_accounts("SELECT id FROM accounts.accounts"), BEN, "Ann came back with the backup")
         self.assertEqual(self.sql(self.db, "SELECT string_agg(id, '' ORDER BY id) FROM subscriptions"), "abd")
         self.assertEqual(self.sql(self.db, "SELECT owner FROM removed_owners"), ANN)
@@ -213,6 +229,73 @@ class Backup(unittest.TestCase):
 
     def test_restoring_without_accounts(self):
         self.restored()
+
+    def half_way(self, script):
+        """Restores while `script` runs at the moment of the swap, and returns what the relay was told last."""
+        self.run_it("save")
+        [name] = self.azure.files
+        self.run_it("fetch", name)
+        self.sql(self.db, "DELETE FROM notices WHERE seq > 7")
+        fake = self.dir / "pg"
+        fake.write_text(f'#!/bin/sh\npg() {{ {self.env["PG"]} "$@"; }}\ncase "$*" in *RENAME*) {script} ;; esac\n{self.env["PG"]} "$@"\n')
+        fake.chmod(0o755)
+        r = self.run_it("restore", name, PG=str(fake))
+        return r, (self.dir / "calls").read_text().splitlines()[-1]
+
+    def test_a_restore_that_fails_does_not_leave_the_relay_stopped(self):
+        user = self.env["DB_USER"]
+        r, last = self.half_way(f"""new=$(echo "$*" | grep -o "{self.db}_new_[0-9]*" | head -1); pg psql -U {user} -d "$new" -c 'SELECT pg_sleep(8)' > /dev/null 2>&1 < /dev/null & sleep 1""")
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(last, "compose up --detach", "the relay stays stopped")
+        self.assertIn("the database it had", r.stderr)
+        self.assertIn(self.db, self.databases())
+        self.assertEqual(self.sql(self.db, "SELECT count(*) FROM notices"), "7")
+
+    def test_a_restore_that_is_interrupted_does_not_leave_the_relay_stopped(self):
+        r, last = self.half_way("kill -HUP $PPID")  # the line to the server breaks
+        self.assertNotEqual(r.returncode, 0)
+        self.assertEqual(last, "compose up --detach", "the relay stays stopped")
+        self.assertIn("is in use", r.stdout)  # the swap itself was still made
+        self.assertEqual(self.sql(self.db, "SELECT count(*) FROM notices"), "3000")
+
+    def test_old_copies_go(self):
+        old, new = (time.strftime("%Y%m%d", time.gmtime(time.time() - d * 86400)) for d in (32, 28))
+        for day in (old, new):
+            self.sql("postgres", f"CREATE DATABASE {self.db}_before_{day}_120000")
+            (self.dir / f"burst-{day}T120000Z.dump").write_text("x")
+        self.sql("postgres", f"CREATE DATABASE {self.db}_before_mine")
+        self.assertEqual(self.run_it("save").returncode, 0)
+        self.assertEqual(self.databases(), [self.db, f"{self.db}_before_{new}_120000", f"{self.db}_before_mine"])
+        self.assertEqual([p.name for p in self.dir.glob("*.dump")], [f"burst-{new}T120000Z.dump"])
+
+    def test_blocking_somebody(self):
+        with open(self.dir / ".env", "a") as f:
+            f.write("ACCOUNTS_DB_PASSWORD=pass0word\n")
+        self.accounts_db()
+        self.as_accounts(ACCOUNTS)
+        self.sql(self.db, f"INSERT INTO subscriptions VALUES ('c', '{ANN}'), ('d', '{BEN}')")
+        r = self.run_it(script="block.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertRegex(r.stdout, rf"(?m)^{ANN} .*\bann\b.*\bc\b")
+        for wrong in ("ann", "x' OR '1'='1", "", KEY1):
+            self.assertNotEqual(self.run_it(wrong, script="block.sh").returncode, 0, wrong)
+        self.assertEqual(self.sql(self.db, "SELECT count(*) FROM removed_owners"), "0")
+        r = self.run_it(ANN, script="block.sh")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sql(self.db, "SELECT string_agg(id, '' ORDER BY id) FROM subscriptions"), "abd")
+        self.assertEqual(self.sql(self.db, "SELECT owner FROM removed_owners"), ANN)
+        self.assertEqual(self.as_accounts("SELECT id FROM accounts.accounts"), BEN)
+        self.assertEqual(self.as_accounts("SELECT github_id FROM accounts.blocked"), "101")
+        # A backup brings neither them nor their block to an end.
+        self.sql(self.db, f"INSERT INTO accounts.accounts VALUES ('{KEY1}', 101, 'ann', now()); DELETE FROM accounts.blocked")
+        self.run_it("save")
+        [name] = self.azure.files
+        self.run_it("fetch", name)
+        self.sql(self.db, "INSERT INTO accounts.blocked VALUES (101, now())")
+        r = self.run_it("restore", name)
+        self.assertEqual((r.returncode, r.stderr), (0, ""))
+        self.assertEqual(self.as_accounts("SELECT github_id FROM accounts.blocked"), "101")
+        self.assertEqual(self.as_accounts("SELECT id FROM accounts.accounts"), BEN)
 
     def test_restoring_something_broken_changes_nothing(self):
         (self.dir / "burst-x.dump").write_text("hello")

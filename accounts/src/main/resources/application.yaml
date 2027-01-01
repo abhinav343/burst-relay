@@ -34,7 +34,7 @@ server:
   shutdown: graceful
   forward-headers-strategy: native # Caddy says who is calling, and that it was over HTTPS
   servlet.session:
-    timeout: 8h
+    timeout: 10m # to come back from GitHub; 8 hours once somebody has signed in, see SecurityConfig
     cookie:
       name: __Host-burst # browsers only take this name over HTTPS and for this one site
       path: /

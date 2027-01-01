@@ -44,8 +44,10 @@ the price before you do.
 
 1. On GitHub, under Settings, Developer settings, OAuth Apps, register an app. The homepage is `https://ADDRESS` and the callback is
    `https://ADDRESS/login/oauth2/code/github`.
-2. On the server, in `/opt/burst-relay`, put the app's client ID and secret into `.env`, and set `COMPOSE_PROFILES=accounts`.
-3. Run these. The first makes the keys and a password, and shows none of them. The second gives accounts its own corner of the database.
+2. On GitHub, look at the package `burst-relay-accounts` under your profile, Packages. A new package starts out private, and the server could not fetch
+   it: make it public under Package settings. This is needed once.
+3. On the server, in `/opt/burst-relay`, put the app's client ID and secret into `.env`, and set `COMPOSE_PROFILES=accounts`.
+4. Run these. The first makes the keys and a password, and shows none of them. The second gives accounts its own corner of the database.
 
    ```
    ./keys.sh
@@ -53,13 +55,21 @@ the price before you do.
    docker compose up --detach
    ```
 
-4. Sign in on the page, add a receiver and press "Check it".
+5. Sign in on the page, add a receiver and press "Check it".
 
-If accounts stops, nobody can sign in, but alerts still go out. To switch it off again, run `docker compose stop accounts`, and empty `COMPOSE_PROFILES`
-and `ACCOUNTS_CHECK_KEYS`. People's receivers then stay as they are, and you can manage them with your `BURST_TOKEN`.
+The page then has a button to sign in, and no place for your `BURST_TOKEN` any more. Receivers that you added with it are still there. You manage those with
+`burstctl` and the token.
+
+If accounts stops, nobody can sign in, but alerts still go out. To switch it off again, run `docker compose stop accounts`, empty `COMPOSE_PROFILES`
+and `ACCOUNTS_CHECK_KEYS`, and run `docker compose up --detach`. People's receivers then stay as they are, and you can manage them with your `BURST_TOKEN`.
 
 To change the signing key, empty the line `ACCOUNTS_SIGNING_KEY` and run `./keys.sh` and `docker compose up --detach`. The old key stays good until you
-take it out of `ACCOUNTS_CHECK_KEYS`. If somebody may have copied it, do that at once. Everyone then gets a new pass by themselves.
+take it out of `ACCOUNTS_CHECK_KEYS`, where it is the first of the two, and run `docker compose up --detach` again. If somebody may have copied it, do that at once.
+Everyone then gets a new pass by themselves.
+
+If somebody misuses the relay, run `./block.sh` on the server. It lists the accounts with their receivers. `./block.sh ID` deletes one of them with everything it has, and
+the same GitHub user cannot sign in again. To let them back in, take their number out of the table `accounts.blocked`. Pausing somebody's receiver with your token is not
+enough, because they can start it again.
 
 To try all of this on your own computer with made-up alerts and a pretend GitHub, see the job `server` in
 [ci.yml](../.github/workflows/ci.yml).
@@ -68,7 +78,8 @@ To try all of this on your own computer with made-up alerts and a pretend GitHub
 
 `deploy/update.sh relay@ADDRESS TAG`. If the new version does not say its own name within 90 seconds, the one before is started again. The relay and
 accounts always change together. Alerts that
-come in meanwhile wait at NASA, and the relay picks them up when it is back. To go back by hand, give the older TAG.
+come in meanwhile wait at NASA, and the relay picks them up when it is back. To go back by hand, give the older TAG. Versions from before
+accounts existed only work after you have switched it off as described above.
 
 ## When something is wrong
 
@@ -89,9 +100,11 @@ cd /opt/burst-relay
 ./backup.sh restore NAME
 ```
 
-This puts the backup into a new database and then swaps the two. The one from before stays there under another name, which the script tells you. People who
-deleted their account after the backup was made are taken out of it again, as long as the damaged database can still say who they were. If it can't, the
-script says so.
+This puts the backup into a new database and then swaps the two. The one from before stays there under another name, which the script tells you, and is
+deleted with the first nightly backup after 30 days. If something goes wrong on the way, the script starts the relay again with the database it had.
+
+What people deleted after the backup was made, accounts and API keys, is taken out of it again, and whoever was blocked stays blocked. This needs the damaged database to
+still say who and what that was. If it can't, the script says so.
 
 NASA keeps the last few days of alerts, but the relay only asks for what came after its last place in the line. Alerts between the backup and the
 damage are fetched again if you also add a line `GCN_GROUP=` with a new name to `.env` and run `docker compose up --detach`: the relay then starts from the oldest alert NASA still has, and skips the ones it

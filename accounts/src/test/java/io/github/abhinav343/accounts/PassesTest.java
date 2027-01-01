@@ -59,6 +59,14 @@ class PassesTest {
     }
 
     @Test
+    void aCommaThatWasLeftOverDoesNoHarm() {
+        var a = pair();
+        for (var keys : new String[] {"," + base64(a.getPublic()), base64(a.getPublic()) + " ,", ",," + base64(a.getPublic())}) {
+            assertThat(new Passes(base64(a.getPrivate()), keys, InstantSource.system()).forReceivers(UUID.randomUUID())).isNotEmpty();
+        }
+    }
+
+    @Test
     void doesNotStartWithKeysThatDoNotFit() {
         var a = pair();
         var b = pair();

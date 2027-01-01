@@ -3,17 +3,23 @@ package io.github.abhinav343.accounts;
 import static org.assertj.core.api.Assertions.assertThat;
 
 import com.jayway.jsonpath.JsonPath;
+import java.util.Arrays;
 import java.util.List;
 import java.util.concurrent.Callable;
 import java.util.concurrent.Executors;
 import org.junit.jupiter.api.AfterEach;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
+import org.springframework.boot.tomcat.TomcatWebServer;
+import org.springframework.boot.web.server.servlet.context.ServletWebServerApplicationContext;
 import org.springframework.security.oauth2.client.web.OAuth2AuthorizedClientRepository;
 
 class SignInTest extends ServerTest {
     @Autowired
     OAuth2AuthorizedClientRepository tokens;
+
+    @Autowired
+    ServletWebServerApplicationContext context;
 
     @AfterEach
     void mend() {
@@ -56,6 +62,44 @@ class SignInTest extends ServerTest {
             }
         }
         assertThat(accountsOf(102)).isEqualTo(1);
+    }
+
+    /** Sessions cost memory. Whoever is not signed in gets none, or one that is soon gone. */
+    @Test
+    void strangersCannotFillTheMemory() {
+        var before = sessions().length;
+        for (var path : List.of("/login/oauth2/code/github", "/login/oauth2/code/github?error=x&state=y", "/login/oauth2/code/github?code=x&state=y", "/account/me", "/")) {
+            browser().get(path);
+        }
+        assertThat(sessions()).hasSize(before);
+
+        var begun = browser();
+        var to = begun.askGitHub();
+        assertThat(sessionOf(begun).getMaxInactiveInterval()).isEqualTo(600);
+        begun.get(GITHUB.approve(to, 107, "dee"));
+        assertThat(begun.get("/account/me").statusCode()).isEqualTo(200);
+        assertThat(sessionOf(begun).getMaxInactiveInterval()).isEqualTo(8 * 3600);
+    }
+
+    private org.apache.catalina.Session[] sessions() {
+        var host = ((TomcatWebServer) context.getWebServer()).getTomcat().getHost();
+        return ((org.apache.catalina.Context) host.findChildren()[0]).getManager().findSessions();
+    }
+
+    private org.apache.catalina.Session sessionOf(Browser b) {
+        return Arrays.stream(sessions()).filter(s -> s.getId().equals(b.cookies.get("__Host-burst"))).findFirst().orElseThrow();
+    }
+
+    /** block.sh does this on the server. */
+    @Test
+    void whoeverIsBlockedStaysOut() {
+        var eve = browser().signIn(GITHUB, 108, "eve");
+        db.sql("INSERT INTO blocked SELECT github_id, now() FROM accounts WHERE github_id = 108").update();
+        db.sql("DELETE FROM accounts WHERE github_id = 108").update();
+        assertThat(eve.get("/account/me").statusCode()).isEqualTo(401);
+        var again = browser();
+        failed(again, GITHUB.approve(again.askGitHub(), 108, "eve-with-a-new-name"));
+        assertThat(accountsOf(108)).isZero();
     }
 
     @Test

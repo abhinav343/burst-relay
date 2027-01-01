@@ -9,7 +9,7 @@ class SchemaTest extends ServerTest {
     @Test
     void everythingIsInOurOwnSchema() {
         assertThat(db.sql("SELECT table_name FROM information_schema.tables WHERE table_schema = 'accounts' ORDER BY 1").query(String.class).list())
-                .containsExactly("accounts", "api_keys", "flyway_schema_history");
+                .containsExactly("accounts", "api_keys", "blocked", "flyway_schema_history", "removed_keys");
         assertThat(db.sql("SELECT count(*) FROM information_schema.tables WHERE table_schema = 'public'").query(Long.class).single()).isZero();
     }
 }

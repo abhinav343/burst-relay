@@ -73,11 +73,12 @@ random id. The relay does not know anybody's name.
 repeats the whole request does not count. The address is the one that was asked: if it changes during the check, the check starts again.
 
 **Deleting means deleting.** The relay goes first, then the account. If the relay does not answer, nothing is deleted, and the person is told. The other way round, their receivers would go on with nobody left who may
-stop them. What stays is the random id, in a list of ids that no longer count, because somebody may still hold a pass for it. The same list keeps deleted people out of a restored backup.
+stop them. What stays is the random id, in a list of ids that no longer count, because somebody may still hold a pass for it. The same list keeps deleted people out of a restored backup, and there is one like it for deleted API keys.
 
 **API keys** are random and long, so one quick hash is enough to store them safely. Passwords that people make up would need a slow one.
 
-**Limits.** One person can have 5 receivers and 5 keys. Requests are counted for each address and each account, in memory, because there is one relay. Private addresses are not limited.
+**Limits.** One person can have 5 receivers and 5 keys. Requests are counted for each address and each account, in memory, because there is one relay. Private addresses are not limited. Checks and tests are also counted for each server they go to: somebody who deletes their account and
+signs in again is a new person to the relay, but the server they aim at is the same. Whoever runs the relay can block a GitHub user. Of them, only the GitHub number is kept.
 
 **Why Java?** To learn it and to show it. In a company I would keep one language for a system this small.
 

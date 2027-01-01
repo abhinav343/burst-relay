@@ -15,7 +15,7 @@ if ! ssh "$server" "test -f $there/.env"; then
   chmod 600 .env
   scp -pq .env "$server:$there/.env"
 fi
-scp -q compose.yaml Caddyfile backup.sh switch.sh keys.sh accounts-db.sh burst-backup.service burst-backup.timer "$server:$there/"
-ssh "$server" "cd $there && chmod +x backup.sh switch.sh keys.sh accounts-db.sh && sudo install -m 644 burst-backup.service burst-backup.timer /etc/systemd/system/ &&
+scp -q compose.yaml Caddyfile backup.sh switch.sh keys.sh accounts-db.sh block.sh burst-backup.service burst-backup.timer "$server:$there/"
+ssh "$server" "cd $there && chmod +x backup.sh switch.sh keys.sh accounts-db.sh block.sh && sudo install -m 644 burst-backup.service burst-backup.timer /etc/systemd/system/ &&
   sudo systemctl daemon-reload && sudo systemctl enable --quiet --now burst-backup.timer"
 ssh "$server" "$there/switch.sh '$2'"

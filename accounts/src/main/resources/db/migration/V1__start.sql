@@ -15,3 +15,15 @@ CREATE TABLE api_keys (
     last_used_at timestamptz
 );
 CREATE INDEX api_keys_account ON api_keys (account_id);
+
+-- What must stay deleted when an older backup comes back. backup.sh carries both lists over.
+CREATE TABLE removed_keys (
+    id         uuid PRIMARY KEY,
+    removed_at timestamptz NOT NULL
+);
+
+-- Who may not sign in any more. block.sh adds them, and deletes the rest of what they had.
+CREATE TABLE blocked (
+    github_id  bigint PRIMARY KEY,
+    blocked_at timestamptz NOT NULL
+);

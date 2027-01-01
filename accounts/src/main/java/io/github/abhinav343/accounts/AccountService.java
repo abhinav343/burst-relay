@@ -32,8 +32,8 @@ public class AccountService {
         this.keys = keys;
     }
 
-    /** Returns the id of this GitHub user's account, and makes the account if it is their first time. */
-    public UUID signIn(long githubId, String name) {
+    /** Returns the id of this GitHub user's account, and makes the account if it is their first time. Empty if they are blocked. */
+    public Optional<UUID> signIn(long githubId, String name) {
         return accounts.signIn(UUID.randomUUID(), githubId, name, Instant.now());
     }
 
@@ -62,7 +62,11 @@ public class AccountService {
 
     /** Returns false if the account has no such key. */
     public boolean deleteKey(UUID account, UUID key) {
-        return keys.deleteByIdAndAccountId(key, account) > 0;
+        if (keys.deleteByIdAndAccountId(key, account) == 0) {
+            return false;
+        }
+        keys.remember(key, Instant.now());
+        return true;
     }
 
     /** Says whose key this is, if it is one. */

@@ -28,7 +28,8 @@ class GitHubSignIn implements OAuth2UserService<OAuth2UserRequest, OAuth2User> {
             throw new OAuth2AuthenticationException(new OAuth2Error("no_user", "GitHub did not say who this is", null));
         }
         try {
-            var account = accounts.signIn(id.longValue(), name);
+            var account = accounts.signIn(id.longValue(), name)
+                    .orElseThrow(() -> new OAuth2AuthenticationException(new OAuth2Error("blocked")));
             // The session only remembers our own id. Its name is then the account's id too.
             return new DefaultOAuth2User(List.of(), Map.of("account", account.toString()), "account");
         } catch (DataAccessException e) {
