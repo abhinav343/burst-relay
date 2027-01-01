@@ -89,14 +89,25 @@ tr.row.new td { animation: fresh 2.5s ease-out; }
 pre { overflow: auto; max-height: 22rem; background: #e2f8e8; padding: .8rem; font-size: .85rem; line-height: 1.45; margin: .8rem 0 0; white-space: pre-wrap; overflow-wrap: anywhere; }
 
 button { border: 0; border-radius: 0; cursor: pointer; }
-#older, .raw, .send button { background: var(--violet); color: #fff; font-weight: 700; padding: .6rem 1.2rem; min-height: 2.75rem; }
+#older, .raw, .send button, .go { background: var(--violet); color: #fff; font-weight: 700; padding: .6rem 1.2rem; min-height: 2.75rem; }
 #older, .raw { margin-top: 1.5rem; }
-#older:hover, .raw:hover, .send button:hover { background: var(--ink); }
+#older:hover, .raw:hover, .send button:hover, .go:hover { background: var(--ink); }
 .send button.quiet { background: none; color: var(--ink); box-shadow: inset 0 0 0 2px var(--ink); }
 .send button.quiet:hover { background: var(--ink); color: #fff; }
 button:disabled { opacity: .55; cursor: default; }
 
 .send { padding: 3rem var(--edge) 4rem; }
+#sign-in { display: grid; gap: .9rem; justify-items: start; margin-top: 1.2rem; }
+.go { display: inline-flex; align-items: center; text-decoration: none; margin-top: .4rem; }
+#who { margin-top: 1.2rem; }
+#mine { border-top: 3px solid var(--ink); margin-top: 1.5rem; padding-top: 1.1rem; display: grid; gap: .7rem; justify-items: start; }
+#mine h3:not(:first-child) { margin-top: 1.5rem; }
+.line { display: flex; flex-wrap: wrap; gap: .7rem; align-items: end; width: 100%; }
+.line label { flex: 1 1 15rem; max-width: 26rem; }
+#keys { list-style: none; margin: 0; padding: 0; width: 100%; }
+#keys li { display: flex; flex-wrap: wrap; gap: .3rem 1.2rem; align-items: center; border-top: 1px solid var(--rule); padding: .5rem 0; }
+#keys li > :nth-last-child(2) { flex: 1 1 14rem; }
+#keys b, #my-name { overflow-wrap: anywhere; }
 #token-form { display: grid; gap: .9rem; justify-items: start; margin-top: 1.2rem; max-width: 30rem; }
 #token-form label { width: 100%; }
 .bar { display: flex; flex-wrap: wrap; gap: .7rem; margin: 1.3rem 0; }
@@ -109,7 +120,8 @@ button:disabled { opacity: .55; cursor: default; }
 fieldset { border: 0; border-top: 2px solid var(--ink); padding: .5rem 0 0; margin: 0; min-width: 0; }
 legend { font-weight: 700; padding: 0 .6rem 0 0; }
 .ticks { display: flex; flex-wrap: wrap; gap: 0 1.4rem; }
-.secret code { display: block; font-size: 1.05rem; overflow-wrap: anywhere; background: #fff; padding: .7rem; margin: .7rem 0; }
+.secret code.in { display: inline; padding: .1rem .3rem; font-size: 1rem; }
+.secret code:not(.in) { display: block; font-size: 1.05rem; overflow-wrap: anywhere; background: #fff; padding: .7rem; margin: .7rem 0; }
 .sub { border-top: 3px solid var(--ink); padding: 1.1rem 0; }
 .sub .where { overflow-wrap: anywhere; }
 .sub .bar { margin: .8rem 0 0; }

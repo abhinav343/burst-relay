@@ -1,4 +1,5 @@
-# The server's setup with made-up alerts, to try it on your own computer:
+# The server's setup with made-up alerts and a pretend GitHub, to try it on your
+# own computer:
 #   docker compose -f compose.yaml -f practice.yaml up
 services:
   relay:
@@ -6,7 +7,23 @@ services:
       GCN_BROKERS: 127.0.0.1:19092
       GCN_TOKEN_URL: http://127.0.0.1:19093/oauth2/token
       GCN_INSECURE: "yes"
+      BURST_ALLOW_PRIVATE_WEBHOOKS: "yes" # never on a real server
+    extra_hosts: ["host.docker.internal:host-gateway"] # so that a receiver can run on your computer
+  accounts:
+    environment:
+      GITHUB_AUTHORIZE: http://localhost:9191/login/oauth/authorize # where your browser goes
+      GITHUB_TOKEN_URL: http://github:9191/login/oauth/access_token
+      GITHUB_USER_URL: http://github:9191/user
+  github:
+    profiles: [accounts]
+    image: python:3.14-alpine
+    init: true
+    command: python /fake_github.py 9191
+    volumes: ["../e2e/fake_github.py:/fake_github.py:ro"]
+    ports: ["127.0.0.1:9191:9191"]
+  caddy:
+    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"] # for your own computer only
   sim:
     image: ghcr.io/abhinav343/burst-relay:${TAG}
-    entrypoint: ["/gcn-sim"]
+    entrypoint: ["/gcn-sim", "-gap", "3s"]
     network_mode: service:relay # the stand-in only listens on 127.0.0.1

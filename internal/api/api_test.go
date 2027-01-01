@@ -9,10 +9,13 @@ import (
 	"log/slog"
 	"net/http"
 	"net/http/httptest"
+	"strconv"
 	"strings"
 	"testing"
 	"time"
 
+	"github.com/abhinav343/burst-relay/internal/account"
+	"github.com/abhinav343/burst-relay/internal/account/accounttest"
 	"github.com/abhinav343/burst-relay/internal/deliver"
 	"github.com/abhinav343/burst-relay/internal/ingest"
 	"github.com/abhinav343/burst-relay/internal/pgtest"
@@ -81,7 +84,7 @@ func (r *rig) add(event, raw string) {
 func TestSubscriptionsNeedTheToken(t *testing.T) {
 	r := newRig(t)
 	paths := []string{"GET /v1/subscriptions", "POST /v1/subscriptions", "GET /v1/subscriptions/x", "PATCH /v1/subscriptions/x", "DELETE /v1/subscriptions/x",
-		"POST /v1/subscriptions/x/secret", "POST /v1/subscriptions/x/test", "GET /v1/subscriptions/x/deliveries", "GET /v1/deliveries/1/tries", "POST /v1/deliveries/1/again"}
+		"POST /v1/subscriptions/x/secret", "POST /v1/subscriptions/x/test", "POST /v1/subscriptions/x/confirm", "GET /v1/subscriptions/x/deliveries", "GET /v1/deliveries/1/tries", "POST /v1/deliveries/1/again"}
 	for _, p := range paths {
 		method, path, _ := strings.Cut(p, " ")
 		for _, tok := range []string{"", "wrong", token + "x"} {
@@ -277,5 +280,281 @@ func TestLiveStreamCarriesOnWhereItStopped(t *testing.T) {
 	r.add("e:3", "x")
 	if got := id(); got != "3" {
 		t.Fatal(got)
+	}
+}
+
+const (
+	annID = "0b9c1f0e-6a52-4c5e-9a39-0e6a1f4f7c11"
+	benID = "7d0c9a52-0f43-4a7e-8d55-3a0f6f1f2b22"
+)
+
+// withAccounts switches accounts on and returns what makes the passes.
+func (r *rig) withAccounts() *accounttest.Signer {
+	r.Helper()
+	g := accounttest.New(r)
+	k, err := account.ParseKeys(g.Public())
+	if err != nil {
+		r.Fatal(err)
+	}
+	r.s.Accounts = k
+	return g
+}
+
+func TestTwoPeople(t *testing.T) {
+	r := newRig(t)
+	g := r.withAccounts()
+	ann, ben := g.Pass(annID, account.Receivers, time.Now()), g.Pass(benID, account.Receivers, time.Now())
+	code, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"dome","url":"`+r.hook(func() {})+`"}`, ann)
+	if code != 201 {
+		t.Fatal(code, m)
+	}
+	id := m["id"].(string)
+	if _, m, _ = r.call("POST", "/v1/subscriptions/"+id+"/confirm", "", ann); m["ok"] != true {
+		t.Fatal(m)
+	}
+	r.add("e:1", "x")
+	_, m, _ = r.call("GET", "/v1/subscriptions/"+id+"/deliveries", "", ann)
+	d := fmt.Sprint(m["deliveries"].([]any)[0].(map[string]any)["id"])
+
+	for _, p := range []string{"GET /v1/subscriptions/" + id, "PATCH /v1/subscriptions/" + id, "POST /v1/subscriptions/" + id + "/secret", "POST /v1/subscriptions/" + id + "/test", "POST /v1/subscriptions/" + id + "/confirm",
+		"GET /v1/subscriptions/" + id + "/deliveries", "GET /v1/deliveries/" + d + "/tries", "POST /v1/deliveries/" + d + "/again", "DELETE /v1/subscriptions/" + id} {
+		method, path, _ := strings.Cut(p, " ")
+		code, m, _ := r.call(method, path, `{"name":"taken"}`, ben)
+		_, none, _ := r.call(method, strings.NewReplacer(id, "sub_none", "/"+d+"/", "/999/").Replace(path), `{"name":"taken"}`, ben)
+		if code != 404 || fmt.Sprint(m) != fmt.Sprint(none) {
+			t.Errorf("ben, %s: %d %v, and for one that is not there %v", p, code, m, none)
+		}
+	}
+	if _, m, _ = r.call("GET", "/v1/subscriptions", "", ben); len(m["subscriptions"].([]any)) != 0 {
+		t.Error("ben sees", m)
+	}
+	if _, m, _ = r.call("GET", "/v1/subscriptions/"+id, "", ann); m["name"] != "dome" || m["owner"] != nil {
+		t.Error("ann sees", m)
+	}
+	// The operator has to know whose receiver it is, to be able to block somebody.
+	if _, m, _ = r.call("GET", "/v1/subscriptions", "", token); len(m["subscriptions"].([]any)) != 1 || m["subscriptions"].([]any)[0].(map[string]any)["owner"] != annID {
+		t.Error("the operator sees", m)
+	}
+}
+
+// hook starts a receiver that answers the check, and calls f each time first.
+func (r *rig) hook(f func()) string {
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		var m struct{ Challenge string }
+		json.NewDecoder(q.Body).Decode(&m)
+		f()
+		io.WriteString(w, m.Challenge)
+	}))
+	r.Cleanup(h.Close)
+	return h.URL
+}
+
+func TestTheCheck(t *testing.T) {
+	r := newRig(t)
+	ann := r.withAccounts().Pass(annID, account.Receivers, time.Now())
+	add := func(url string) string {
+		_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+url+`"}`, ann)
+		if m["active"] != false || m["paused_reason"] != store.Unchecked || m["secret"] == nil {
+			t.Fatal(m)
+		}
+		return "/v1/subscriptions/" + m["id"].(string)
+	}
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer silent.Close()
+	path := add(silent.URL)
+	if code, m, _ := r.call("POST", path+"/confirm", "", ann); code != 200 || m["ok"] != false || m["error"] == nil {
+		t.Error(code, m)
+	}
+	for _, c := range [][3]string{{"PATCH", path, `{"active":true}`}, {"POST", path + "/test", ""}} {
+		if code, m, _ := r.call(c[0], c[1], c[2], ann); code != 409 || !strings.Contains(m["error"].(string), "check first") {
+			t.Error("the check can be skipped:", c, code, m)
+		}
+	}
+	good := r.hook(func() {})
+	if code, m, _ := r.call("PATCH", path, `{"url":"`+good+`"}`, ann); code != 200 || m["active"] != false {
+		t.Error(code, m)
+	}
+	if code, m, _ := r.call("POST", path+"/confirm", "", ann); code != 200 || m["ok"] != true {
+		t.Error(code, m)
+	}
+	if _, m, _ := r.call("GET", path, "", ann); m["active"] != true || m["confirmed_at"] == nil {
+		t.Error(m)
+	}
+	if code, m, _ := r.call("POST", path+"/test", "", ann); code != 200 || m["ok"] != true {
+		t.Error(code, m)
+	}
+
+	// A receiver of Ann's answers, but while it does, the address becomes one
+	// of somebody else, who was never asked.
+	var tricky string
+	tricky = add(r.hook(func() { r.call("PATCH", tricky, `{"url":"`+silent.URL+`"}`, ann) }))
+	if code, m, _ := r.call("POST", tricky+"/confirm", "", ann); code != 409 || !strings.Contains(m["error"].(string), "changed") {
+		t.Error(code, m)
+	}
+	if _, m, _ := r.call("GET", tricky, "", ann); m["active"] != false || m["url"] != silent.URL {
+		t.Error("an address that was never asked is let in:", m)
+	}
+}
+
+func TestPassesAreForOneThing(t *testing.T) {
+	r := newRig(t)
+	if code, _, _ := r.call("GET", "/v1/subscriptions", "", accounttest.New(t).Pass(annID, account.Receivers, time.Now())); code != 401 {
+		t.Error("accounts are off, but a pass was taken:", code)
+	}
+	if _, m, _ := r.call("GET", "/v1/status", "", ""); m["accounts"] != false {
+		t.Error(m)
+	}
+	g := r.withAccounts()
+	now := time.Now()
+	if _, m, _ := r.call("GET", "/v1/status", "", ""); m["accounts"] != true {
+		t.Error(m)
+	}
+	for _, c := range []struct {
+		what, method, path, pass string
+		want                     int
+	}{
+		{"own receivers", "GET", "/v1/subscriptions", g.Pass(annID, account.Receivers, now), 200},
+		{"old pass", "GET", "/v1/subscriptions", g.Pass(annID, account.Receivers, now.Add(-time.Hour)), 401},
+		{"somebody else's key", "GET", "/v1/subscriptions", accounttest.New(t).Pass(annID, account.Receivers, now), 401},
+		{"pass for removing, used to look", "GET", "/v1/subscriptions", g.Pass(annID, account.Remove, now), 403},
+		{"pass for receivers, used to remove", "DELETE", "/v1/owner", g.Pass(annID, account.Receivers, now), 403},
+		{"the operator has no account", "DELETE", "/v1/owner", token, 403},
+		{"no pass", "DELETE", "/v1/owner", "", 401},
+	} {
+		if code, m, _ := r.call(c.method, c.path, "", c.pass); code != c.want {
+			t.Errorf("%s: %d %v", c.what, code, m)
+		}
+	}
+}
+
+func TestRemovingAnAccount(t *testing.T) {
+	r := newRig(t)
+	g := r.withAccounts()
+	now := time.Now()
+	ann, ben := g.Pass(annID, account.Receivers, now), g.Pass(benID, account.Receivers, now)
+	add := func(pass string) int {
+		code, _, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"http://example.com"}`, pass)
+		return code
+	}
+	for range store.MaxReceivers {
+		if code := add(ann); code != 201 {
+			t.Fatal(code)
+		}
+	}
+	if code := add(ann); code != 409 {
+		t.Error("one too many:", code)
+	}
+	if code := add(ben); code != 201 {
+		t.Error(code)
+	}
+	if code, m, _ := r.call("DELETE", "/v1/owner", "", g.Pass(annID, account.Remove, now)); code != 204 {
+		t.Fatal(code, m)
+	}
+	if code := add(ann); code != 401 {
+		t.Error("the account is gone, but a pass from before still adds:", code)
+	}
+	if _, m, _ := r.call("GET", "/v1/subscriptions", "", token); len(m["subscriptions"].([]any)) != 1 {
+		t.Error(m)
+	}
+}
+
+func TestLimits(t *testing.T) {
+	r := newRig(t)
+	g := r.withAccounts()
+	r.s.Proxy = true
+	from := func(address, method, path, body, pass string) (int, http.Header) {
+		req, _ := http.NewRequest(method, r.url+path, strings.NewReader(body))
+		req.Header.Set("X-Forwarded-For", address)
+		req.Header.Set("Authorization", "Bearer "+pass)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		resp.Body.Close()
+		return resp.StatusCode, resp.Header
+	}
+	until429 := func(address, method, path, body, pass string) (n int) {
+		for n = range 1000 {
+			if code, h := from(address, method, path, body, pass); code == 429 {
+				if s, err := strconv.Atoi(h.Get("Retry-After")); err != nil || s < 1 || s > 60 {
+					t.Error("Retry-After:", h.Get("Retry-After"))
+				}
+				return n
+			}
+		}
+		return -1
+	}
+	// A few more than the burst get through, because time passes.
+	about := func(what string, got, want int) {
+		t.Helper()
+		if got < want || got > want+want/4+2 {
+			t.Errorf("%s: stopped after %d, want about %d", what, got, want)
+		}
+	}
+	about("one address", until429("203.0.113.1", "GET", "/v1/nothing", "", ""), 100)
+	if n := until429("1.1.1.1, 203.0.113.1", "GET", "/v1/nothing", "", ""); n > 2 {
+		t.Error("a made-up address in front got round the limit:", n)
+	}
+	if code, _ := from("203.0.113.2", "GET", "/v1/status", "", ""); code != 200 {
+		t.Error("another address pays for it:", code)
+	}
+	for _, path := range []string{"/healthz", "/readyz"} {
+		if code, _ := from("203.0.113.1", "GET", path, "", ""); code != 200 {
+			t.Error(path, code)
+		}
+	}
+	if code, _ := from("203.0.113.1", "GET", "/v1/subscriptions", "", token); code != 200 {
+		t.Error("the operator is limited:", code)
+	}
+	now := time.Now()
+	ann, ben := g.Pass(annID, account.Receivers, now), g.Pass(benID, account.Receivers, now)
+	about("one account", until429("203.0.113.3", "GET", "/v1/subscriptions", "", ann), 20)
+	if code, _ := from("203.0.113.3", "GET", "/v1/subscriptions", "", ben); code != 200 {
+		t.Error("another account pays for it:", code)
+	}
+	_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+r.hook(func() {})+`"}`, ben)
+	hook := m["url"].(string)
+	about("checks", until429("203.0.113.4", "POST", "/v1/subscriptions/"+m["id"].(string)+"/confirm", "", ben), 5)
+
+	// Whoever deletes the account and signs in again is somebody new to the
+	// relay, but the server they aim at is the same.
+	asked := 0
+	for i := range 9 {
+		pass := g.Pass(fmt.Sprintf("00000000-0000-0000-0000-%012d", i), account.Receivers, now)
+		_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+hook+`/`+fmt.Sprint(i)+`"}`, pass)
+		for range 5 {
+			if code, _ := from("203.0.113.5", "POST", "/v1/subscriptions/"+m["id"].(string)+"/confirm", "", pass); code == 200 {
+				asked++
+			}
+		}
+	}
+	if asked > 8 {
+		t.Errorf("new accounts had the same server asked %d more times", asked)
+	}
+}
+
+func TestOpenStreamsPerAddress(t *testing.T) {
+	r := newRig(t)
+	r.s.Proxy = true
+	open := func(address string) int {
+		req, _ := http.NewRequestWithContext(t.Context(), "GET", r.url+"/v1/live", nil)
+		req.Header.Set("X-Forwarded-For", address)
+		resp, err := http.DefaultClient.Do(req)
+		if err != nil {
+			t.Fatal(err)
+		}
+		t.Cleanup(func() { resp.Body.Close() })
+		return resp.StatusCode
+	}
+	for i := range 30 {
+		if code := open("203.0.113.1"); code != 200 {
+			t.Fatal(i, code)
+		}
+	}
+	if code := open("203.0.113.1"); code != 503 {
+		t.Error("one more:", code)
+	}
+	if code := open("203.0.113.2"); code != 200 {
+		t.Error("another address:", code)
 	}
 }

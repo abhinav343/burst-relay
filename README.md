@@ -62,21 +62,28 @@ Without Docker you need Go and PostgreSQL. Run `go run ./cmd/gcn-sim` in one ter
 2. Copy `.env.example` to `.env` and put the client ID and secret in it.
 3. `docker compose -f compose.nasa.yaml up --build`, or `go run ./cmd/burst-relay` with your own PostgreSQL.
 
-`go run ./cmd/burst-relay check` only tries the sign-in and lists the topics you can read. The first start also fetches the past few days,
-which NASA still holds. Set `GCN_ONLY_NEW=yes` if you don't want them.
+`go run ./cmd/burst-relay check` only tries the sign-in and lists the topics you can read. The first start also fetches the past month,
+which NASA still holds. On 1 January 2027 that was about 2,500 alerts, and many of them came with a sky map of 1 MB. Set `GCN_ONLY_NEW=yes` if you don't want them.
 
 ## Get alerts out of it
 
 **Webhooks.** Add a receiver on the page or from the command line:
 
 ```
-export BURST_TOKEN=...
+export BURST_TOKEN=...        # your own relay; on somebody else's, set BURST_KEY to an API key from its page
+export BURST_URL=...          # where the relay is, if it is not on this computer
 echo '{"kinds":["burst"],"max_error_deg":5,"visible":{"lat":32.8,"lon":79.0,"min_alt_deg":30,"max_sun_deg":-12,"within_hours":6}}' > tonight.json
 burstctl sub add -name "my telescope" -url https://example.com/hook -filter tonight.json
 ```
 
 That filter means: bursts known to within 5°, which will be 30° above the horizon in a dark sky at this place within 6 hours. Calls are signed as described at
 [standardwebhooks.com](https://www.standardwebhooks.com). Drop calls whose `webhook-id` you have already dealt with.
+
+A new receiver starts out paused. The relay asks it once whether it wants alerts, by sending `{"type":"challenge","challenge":"..."}`. Answer with the same
+challenge, as plain text or as `{"challenge":"..."}`, and alerts start. This keeps people from aiming the relay at somebody else's server, and a new address is asked
+again. Receivers added with `BURST_TOKEN`, by the person who runs the relay, are not asked.
+
+There is a complete receiver to start from in [Python](examples/receiver.py) and in [Go](examples/receiver/main.go). Both check the signature.
 
 **A stream.** `burstctl watch -state seen.txt` prints alerts as they come and carries on where it stopped. It uses the gRPC service in
 [relay.proto](proto/burstrelay/v1/relay.proto), which you can call from any language.
@@ -109,13 +116,16 @@ err = c.Commit(ctx, msgs)                       // after you have dealt with the
 | `GCN_CLIENT_ID`, `GCN_CLIENT_SECRET` | from gcn.nasa.gov; without them only stored alerts are shown | |
 | `GCN_GROUP` | the name GCN remembers your place under | `burst-relay` |
 | `GCN_TOPICS` | topics to read, with commas | [this list](gcn/topics.go) |
-| `GCN_ONLY_NEW` | skip the past few days on the very first start | `no` |
+| `GCN_ONLY_NEW` | skip the past month on the very first start | `no` |
 | `BURST_HTTP`, `BURST_GRPC` | where to listen | `127.0.0.1:8088`, `127.0.0.1:9088` |
-| `BURST_TOKEN` | needed to manage receivers, at least 16 characters | managing is off |
+| `BURST_TOKEN` | lets the person who runs the relay manage all receivers, at least 16 characters | nobody can |
+| `BURST_ACCOUNT_KEYS` | public keys of an accounts service, whose users then manage their own receivers | no accounts |
 | `BURST_SILENT_AFTER` | how long without a heartbeat means the line is dead | `30s` |
 | `BURST_ALLOW_PRIVATE_WEBHOOKS` | allow receivers in private networks | `no` |
+| `BURST_PROXY` | everybody comes through a proxy that sets `X-Forwarded-For`, so count by that address | `no` |
 
-Anyone who can reach the two addresses can read the alerts, which are public anyway. The relay has no TLS of its own. Before you open it to the
+Anyone who can reach the two addresses can read the alerts, which are public anyway. One address gets 300 requests a minute and 30 open streams; your own
+network is not limited. The relay has no TLS of its own. Before you open it to the
 internet, put a proxy in front, as the setup below does.
 
 ## On a server
@@ -123,6 +133,9 @@ internet, put a proxy in front, as the setup below does.
 [`deploy`](deploy) has what it takes to run this day and night on one small server: Terraform for Azure, Docker Compose, HTTPS with Caddy, a
 backup every night, and updates that go back by themselves when the new version does not start. [docs/running.md](docs/running.md) goes through it
 step by step, including how to get a backup back.
+
+Other people can have receivers on your relay too. [`accounts`](accounts) is a second, smaller program in Java with Spring Boot: people sign in with GitHub, see
+only what is theirs, and can delete all of it. The relay never asks it anything, so alerts go out whether it runs or not.
 
 ## Limits
 
@@ -139,7 +152,8 @@ step by step, including how to get a backup back.
 export TEST_DATABASE_URL=postgres://...
 go test ./...
 pytest e2e
-cd deploy/terraform && terraform test
+(cd accounts && mvn verify)
+(cd deploy/terraform && terraform test)
 ```
 
 They stop the real program at eight named steps between Kafka and the receiver, kill it at random, and cut the database connection in
@@ -152,5 +166,20 @@ NASA has clients for [Python, Node.js and Rust](https://gcn.nasa.gov/docs/client
 [Theodlz/gcn-kafka-client](https://github.com/Theodlz/gcn-kafka-client) reads the older XML alerts in Go and saves them as files.
 [Astro-COLIBRI](https://astro-colibri.science) and [AWARE](https://github.com/paiphs/AWARE) help people plan observations, which this doesn't.
 
-The alerts are NASA's and its partners'. NASA has not made, checked or approved this project. MIT licence; the two typefaces in
-`internal/web/static/fonts` are under the SIL Open Font License.
+## Thanks and sources
+
+**The alerts** come from NASA's [General Coordinates Network](https://gcn.nasa.gov) and from the missions and observatories that send them there. They are
+early results that nobody has reviewed yet. If you use them or pass them on, please do what
+[GCN asks](https://gcn.nasa.gov/docs/code-of-conduct): name GCN, link back to it, and cite Circulars with their records in
+[ADS](https://ui.adsabs.harvard.edu). NASA has not made, checked or approved this project. The examples in `notice/testdata` are made up.
+
+**The sky map** on the page uses Hammer's projection. The line of the Milky Way comes from the pole given in *The Hipparcos and Tycho Catalogues*
+([ESA SP-1200](https://www.cosmos.esa.int/web/hipparcos/catalogues), 1997, volume 1, section 1.5.3). Astropy served as the reference for the angles.
+
+**The software** it stands on: [franz-go](https://github.com/twmb/franz-go) for Kafka, [pgx](https://github.com/jackc/pgx) and
+[goose](https://github.com/pressly/goose) for [PostgreSQL](https://www.postgresql.org), [gRPC](https://grpc.io),
+[golang-jwt](https://github.com/golang-jwt/jwt), [Spring Boot](https://spring.io/projects/spring-boot) and [Caddy](https://caddyserver.com). Webhooks are signed the way
+[Standard Webhooks](https://www.standardwebhooks.com) describes. The typefaces are [Anybody](https://github.com/Etcetera-Type-Co/Anybody) and
+[Instrument Sans](https://github.com/Instrument/instrument-sans), both under the SIL Open Font License.
+
+My own code is under the [MIT licence](LICENSE). The licences of the Go libraries are in the relay's image under `/licences`.

@@ -1,5 +1,5 @@
 // Package api serves the HTTP side: alerts and status for everyone, and
-// subscriptions for whoever has the token.
+// receivers for the operator and for people with an account.
 package api
 
 import (
@@ -12,14 +12,18 @@ import (
 	"io"
 	"io/fs"
 	"log/slog"
+	"math"
 	"net/http"
+	"net/url"
 	"strconv"
 	"strings"
 	"time"
 
+	"github.com/abhinav343/burst-relay/internal/account"
 	"github.com/abhinav343/burst-relay/internal/deliver"
 	"github.com/abhinav343/burst-relay/internal/filter"
 	"github.com/abhinav343/burst-relay/internal/ingest"
+	"github.com/abhinav343/burst-relay/internal/limit"
 	"github.com/abhinav343/burst-relay/internal/store"
 	"github.com/abhinav343/burst-relay/internal/watch"
 )
@@ -31,16 +35,25 @@ type Server struct {
 	Deliver      *deliver.Deliverer
 	Line         func() ingest.Status
 	Log          *slog.Logger
-	Token        string // empty means nobody can manage subscriptions
+	Token        string        // the operator's; empty means there is none
+	Accounts     *account.Keys // nil means nobody else can manage receivers
 	AllowPrivate bool
+	Proxy        bool // everybody comes through a proxy, which says who they are
 	Version      string
 	Source       string // where alerts come from: a GCN domain, "sim", or empty
 	Pages        fs.FS
 	Idle         time.Duration // for the live stream; default 15 s
 
-	start time.Time
-	slots chan struct{}
+	start   time.Time
+	slots   *limit.Slots
+	asks    *limit.Limiter // for each address
+	manages *limit.Limiter // for each account
+	sends   *limit.Limiter // what makes the relay call somebody at once, for each account
+	targets *limit.Limiter // the same, for each server that is called
 }
+
+// wrongToken is the answer to everybody who may not come in, whatever the reason.
+const wrongToken = "wrong or missing token"
 
 type handler func(w http.ResponseWriter, r *http.Request) error
 
@@ -61,15 +74,18 @@ func (s *Server) Handler() http.Handler {
 	if s.Idle == 0 {
 		s.Idle = 15 * time.Second
 	}
-	s.start, s.slots = time.Now(), make(chan struct{}, 200)
+	s.start, s.slots = time.Now(), limit.NewSlots(200, 30)
+	s.asks, s.manages = limit.New(300, 100), limit.New(60, 20)
+	s.sends, s.targets = limit.New(1, 5), limit.New(5, 10)
 	mux := http.NewServeMux()
-	open := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
-	locked := func(pattern string, h handler) { open(pattern, s.needToken(h)) }
+	free := func(pattern string, h handler) { mux.Handle(pattern, s.wrap(h)) }
+	open := func(pattern string, h handler) { free(pattern, s.paced(h)) }
+	locked := func(pattern string, h ownHandler) { open(pattern, s.forOwner(h)) }
 
-	open("GET /healthz", func(w http.ResponseWriter, _ *http.Request) error {
+	free("GET /healthz", func(w http.ResponseWriter, _ *http.Request) error {
 		return reply(w, 200, map[string]string{"status": "ok"})
 	})
-	open("GET /readyz", s.ready)
+	free("GET /readyz", s.ready)
 	open("GET /metrics", s.metrics)
 	open("GET /v1/status", s.status)
 	open("GET /v1/notices", s.notices)
@@ -84,10 +100,13 @@ func (s *Server) Handler() http.Handler {
 	locked("PATCH /v1/subscriptions/{id}", s.changeSub)
 	locked("DELETE /v1/subscriptions/{id}", s.deleteSub)
 	locked("POST /v1/subscriptions/{id}/secret", s.newSecret)
+	locked("POST /v1/subscriptions/{id}/confirm", s.confirmSub)
 	locked("POST /v1/subscriptions/{id}/test", s.testSub)
 	locked("GET /v1/subscriptions/{id}/deliveries", s.deliveries)
 	locked("GET /v1/deliveries/{id}/tries", s.tries)
 	locked("POST /v1/deliveries/{id}/again", s.again)
+
+	open("DELETE /v1/owner", s.removeOwner)
 
 	open("/v1/", func(http.ResponseWriter, *http.Request) error { return bad(404, "no such address") })
 	if s.Pages != nil {
@@ -116,6 +135,14 @@ func (s *Server) wrap(h handler) http.Handler {
 			reply(w, p.status, map[string]string{"error": p.msg})
 		case errors.Is(err, store.ErrNotFound):
 			reply(w, 404, map[string]string{"error": "not found"})
+		case errors.Is(err, store.ErrTooMany):
+			reply(w, 409, map[string]string{"error": fmt.Sprintf("you already have %d receivers", store.MaxReceivers)})
+		case errors.Is(err, store.ErrUnconfirmed):
+			reply(w, 409, map[string]string{"error": "the receiver has to answer the check first"})
+		case errors.Is(err, store.ErrChanged):
+			reply(w, 409, map[string]string{"error": "the address was changed during the check; check it again"})
+		case errors.Is(err, store.ErrRemoved):
+			reply(w, 401, map[string]string{"error": wrongToken})
 		case store.IsBadValue(err):
 			reply(w, 400, map[string]string{"error": "the request has a character that cannot be used"})
 		case r.Context().Err() != nil: // they hung up
@@ -126,20 +153,93 @@ func (s *Server) wrap(h handler) http.Handler {
 	})
 }
 
-func (s *Server) needToken(h handler) handler {
-	want := sha256.Sum256([]byte(s.Token))
+// ownHandler serves a request about receivers. It is told who is asking, and
+// must hand that on to the store.
+type ownHandler func(w http.ResponseWriter, r *http.Request, who store.Who) error
+
+// operator says whether the request has the token of whoever runs the relay.
+func (s *Server) operator(r *http.Request) bool {
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	have, want := sha256.Sum256([]byte(got)), sha256.Sum256([]byte(s.Token))
+	return ok && s.Token != "" && subtle.ConstantTimeCompare(have[:], want[:]) == 1
+}
+
+func (s *Server) address(r *http.Request) string {
+	return limit.Address(r.RemoteAddr, strings.Join(r.Header.Values("X-Forwarded-For"), ","), s.Proxy)
+}
+
+// slow refuses a request if there were too many under this name.
+func slow(w http.ResponseWriter, l *limit.Limiter, name string) error {
+	ok, wait := l.Allow(name, time.Now())
+	if ok {
+		return nil
+	}
+	sec := int(math.Ceil(wait.Seconds()))
+	w.Header().Set("Retry-After", strconv.Itoa(sec))
+	return bad(429, "too many requests; try again in %d s", sec)
+}
+
+// paced limits what one address can ask. The operator is not limited.
+func (s *Server) paced(h handler) handler {
 	return func(w http.ResponseWriter, r *http.Request) error {
-		if s.Token == "" {
-			return bad(403, "managing subscriptions is switched off: BURST_TOKEN is not set")
-		}
-		got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
-		sum := sha256.Sum256([]byte(got))
-		if !ok || subtle.ConstantTimeCompare(sum[:], want[:]) != 1 {
-			w.Header().Set("WWW-Authenticate", "Bearer")
-			return bad(401, "wrong or missing token")
+		if !s.operator(r) {
+			if err := slow(w, s.asks, s.address(r)); err != nil {
+				return err
+			}
 		}
 		return h(w, r)
 	}
+}
+
+// caller finds out who is asking, and what their pass is good for.
+func (s *Server) caller(w http.ResponseWriter, r *http.Request) (who store.Who, scope string, err error) {
+	if s.Token == "" && s.Accounts == nil {
+		return who, "", bad(403, "managing subscriptions is switched off: BURST_TOKEN is not set")
+	}
+	if s.operator(r) {
+		return store.Who{Operator: true}, account.Receivers, nil
+	}
+	got, ok := strings.CutPrefix(r.Header.Get("Authorization"), "Bearer ")
+	if p, err := s.Accounts.Check(got, time.Now()); ok && err == nil {
+		return store.Who{Owner: p.Owner}, p.Scope, nil
+	}
+	w.Header().Set("WWW-Authenticate", "Bearer")
+	return who, "", bad(401, wrongToken)
+}
+
+func (s *Server) forOwner(h ownHandler) handler {
+	return func(w http.ResponseWriter, r *http.Request) error {
+		who, scope, err := s.caller(w, r)
+		if err != nil {
+			return err
+		}
+		if scope != account.Receivers {
+			return bad(403, "this token is for something else")
+		}
+		if err := slow(w, s.manages, who.Owner); err != nil {
+			return err
+		}
+		return h(w, r, who)
+	}
+}
+
+// removeOwner is called by the accounts service when somebody deletes their
+// account. It needs a pass made for this, so that the ordinary one of a script
+// cannot do it by mistake.
+func (s *Server) removeOwner(w http.ResponseWriter, r *http.Request) error {
+	who, scope, err := s.caller(w, r)
+	if err != nil {
+		return err
+	}
+	if who.Operator || scope != account.Remove {
+		return bad(403, "this token is for something else")
+	}
+	if err := s.Store.RemoveOwner(r.Context(), who.Owner, time.Now().UTC()); err != nil {
+		return err
+	}
+	s.Hub.Tell()
+	w.WriteHeader(204)
+	return nil
 }
 
 func reply(w http.ResponseWriter, status int, v any) error {
@@ -189,6 +289,7 @@ func pathID(r *http.Request, name string) (int64, error) {
 type StatusReply struct {
 	Version string        `json:"version"`
 	Source  string        `json:"source"`
+	Signup  bool          `json:"accounts"` // whether people can have an account
 	Up      int64         `json:"up_seconds"`
 	Now     time.Time     `json:"now"`
 	Line    ingest.Status `json:"gcn"`
@@ -201,7 +302,7 @@ func (s *Server) status(w http.ResponseWriter, r *http.Request) error {
 	if err != nil {
 		return err
 	}
-	return reply(w, 200, StatusReply{s.Version, s.Source, int64(time.Since(s.start).Seconds()), now, s.Line(), c})
+	return reply(w, 200, StatusReply{s.Version, s.Source, s.Accounts != nil, int64(time.Since(s.start).Seconds()), now, s.Line(), c})
 }
 
 func (s *Server) ready(w http.ResponseWriter, r *http.Request) error {
@@ -317,12 +418,11 @@ func (s *Server) raw(w http.ResponseWriter, r *http.Request) error {
 // live is a Server-Sent Events stream. A browser that reconnects sends the
 // last id it saw, so it does not miss anything either.
 func (s *Server) live(w http.ResponseWriter, r *http.Request) error {
-	select {
-	case s.slots <- struct{}{}:
-		defer func() { <-s.slots }()
-	default:
+	back, ok := s.slots.Take(s.address(r))
+	if !ok {
 		return bad(503, "too many open streams")
 	}
+	defer back()
 	from := r.Header.Get("Last-Event-ID")
 	if from == "" {
 		from = r.URL.Query().Get("after")
@@ -426,8 +526,8 @@ func (s *Server) checkSub(q *subRequest) error {
 	return nil
 }
 
-func (s *Server) listSubs(w http.ResponseWriter, r *http.Request) error {
-	l, err := s.Store.Subscriptions(r.Context())
+func (s *Server) listSubs(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	l, err := s.Store.Subscriptions(r.Context(), who)
 	if err != nil {
 		return err
 	}
@@ -442,7 +542,7 @@ type withSecret struct {
 	Secret string `json:"secret"`
 }
 
-func (s *Server) addSub(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) addSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	var q subRequest
 	if err := read(w, r, &q); err != nil {
 		return err
@@ -460,7 +560,7 @@ func (s *Server) addSub(w http.ResponseWriter, r *http.Request) error {
 	if q.Filter != nil {
 		f = *q.Filter
 	}
-	x, err := s.Store.AddSubscription(r.Context(), *q.Name, *q.URL, f, time.Now().UTC())
+	x, err := s.Store.AddSubscription(r.Context(), who, *q.Name, *q.URL, f, time.Now().UTC())
 	if err != nil {
 		return err
 	}
@@ -469,15 +569,15 @@ func (s *Server) addSub(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, 201, withSecret{x, x.Secret}) // the only time it is shown
 }
 
-func (s *Server) getSub(w http.ResponseWriter, r *http.Request) error {
-	x, err := s.Store.Subscription(r.Context(), r.PathValue("id"))
+func (s *Server) getSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	x, err := s.Store.Subscription(r.Context(), who, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
 	return reply(w, 200, x)
 }
 
-func (s *Server) changeSub(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) changeSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	var q subRequest
 	if err := read(w, r, &q); err != nil {
 		return err
@@ -488,16 +588,16 @@ func (s *Server) changeSub(w http.ResponseWriter, r *http.Request) error {
 	if err := s.checkSub(&q); err != nil {
 		return err
 	}
-	err := s.Store.ChangeSubscription(r.Context(), r.PathValue("id"), store.Change{Name: q.Name, URL: q.URL, Filter: q.Filter, Active: q.Active})
+	err := s.Store.ChangeSubscription(r.Context(), who, r.PathValue("id"), store.Change{Name: q.Name, URL: q.URL, Filter: q.Filter, Active: q.Active})
 	if err != nil {
 		return err
 	}
 	s.Hub.Tell()
-	return s.getSub(w, r)
+	return s.getSub(w, r, who)
 }
 
-func (s *Server) deleteSub(w http.ResponseWriter, r *http.Request) error {
-	if err := s.Store.DeleteSubscription(r.Context(), r.PathValue("id")); err != nil {
+func (s *Server) deleteSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	if err := s.Store.DeleteSubscription(r.Context(), who, r.PathValue("id")); err != nil {
 		return err
 	}
 	s.Hub.Tell()
@@ -505,8 +605,8 @@ func (s *Server) deleteSub(w http.ResponseWriter, r *http.Request) error {
 	return nil
 }
 
-func (s *Server) newSecret(w http.ResponseWriter, r *http.Request) error {
-	secret, err := s.Store.NewSecret(r.Context(), r.PathValue("id"))
+func (s *Server) newSecret(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	secret, err := s.Store.NewSecret(r.Context(), who, r.PathValue("id"))
 	if err != nil {
 		return err
 	}
@@ -514,9 +614,50 @@ func (s *Server) newSecret(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, 200, map[string]string{"secret": secret})
 }
 
-func (s *Server) testSub(w http.ResponseWriter, r *http.Request) error {
-	x, err := s.Store.Subscription(r.Context(), r.PathValue("id"))
+// mayCall limits what makes the relay call a server at once. The server counts
+// too, and not only the account: a deleted account can be made again.
+func (s *Server) mayCall(w http.ResponseWriter, who store.Who, to string) error {
+	if who.Operator {
+		return nil
+	}
+	if err := slow(w, s.sends, who.Owner); err != nil {
+		return err
+	}
+	u, err := url.Parse(to)
 	if err != nil {
+		return err
+	}
+	return slow(w, s.targets, strings.ToLower(u.Hostname()))
+}
+
+// confirmSub sends a new receiver the check, and lets it in if it answers.
+func (s *Server) confirmSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	x, err := s.Store.Subscription(r.Context(), who, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if err := s.mayCall(w, who, x.URL); err != nil {
+		return err
+	}
+	if err := s.Deliver.Challenge(r.Context(), x); err != nil {
+		return reply(w, 200, map[string]any{"ok": false, "error": err.Error()})
+	}
+	if err := s.Store.Confirm(r.Context(), who, x.ID, x.URL, time.Now().UTC()); err != nil {
+		return err
+	}
+	s.Hub.Tell()
+	return reply(w, 200, map[string]any{"ok": true})
+}
+
+func (s *Server) testSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	x, err := s.Store.Subscription(r.Context(), who, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if x.ConfirmedAt == nil {
+		return store.ErrUnconfirmed
+	}
+	if err := s.mayCall(w, who, x.URL); err != nil {
 		return err
 	}
 	status, took, err := s.Deliver.Test(r.Context(), x)
@@ -527,17 +668,14 @@ func (s *Server) testSub(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, 200, out)
 }
 
-func (s *Server) deliveries(w http.ResponseWriter, r *http.Request) error {
-	if _, err := s.Store.Subscription(r.Context(), r.PathValue("id")); err != nil {
-		return err
-	}
+func (s *Server) deliveries(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	state := r.URL.Query().Get("state")
 	switch state {
 	case "", "pending", "done", "dead":
 	default:
 		return bad(400, "state must be pending, done or dead")
 	}
-	l, err := s.Store.Deliveries(r.Context(), r.PathValue("id"), state, 100)
+	l, err := s.Store.Deliveries(r.Context(), who, r.PathValue("id"), state, 100)
 	if err != nil {
 		return err
 	}
@@ -547,12 +685,12 @@ func (s *Server) deliveries(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, 200, map[string]any{"deliveries": l})
 }
 
-func (s *Server) tries(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) tries(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	id, err := pathID(r, "id")
 	if err != nil {
 		return err
 	}
-	l, err := s.Store.Tries(r.Context(), id)
+	l, err := s.Store.Tries(r.Context(), who, id)
 	if err != nil {
 		return err
 	}
@@ -562,12 +700,12 @@ func (s *Server) tries(w http.ResponseWriter, r *http.Request) error {
 	return reply(w, 200, map[string]any{"tries": l})
 }
 
-func (s *Server) again(w http.ResponseWriter, r *http.Request) error {
+func (s *Server) again(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	id, err := pathID(r, "id")
 	if err != nil {
 		return err
 	}
-	if err := s.Store.SendAgain(r.Context(), id, time.Now().UTC()); err != nil {
+	if err := s.Store.SendAgain(r.Context(), who, id, time.Now().UTC()); err != nil {
 		return err
 	}
 	return reply(w, 202, map[string]string{"status": "queued"})

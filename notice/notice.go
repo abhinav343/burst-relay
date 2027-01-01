@@ -161,8 +161,12 @@ func finite(f *float64) *float64 {
 	return f
 }
 
-// setPosition keeps a position only if both halves are possible.
+// setPosition keeps a position only if both halves are possible. Some missions
+// count right ascension from -180 to 180.
 func (n *Notice) setPosition(ra, dec float64) error {
+	if ra >= -180 && ra < 0 {
+		ra += 360
+	}
 	if !(ra >= 0 && ra <= 360) || !(dec >= -90 && dec <= 90) {
 		return fmt.Errorf("position out of range: ra %v, dec %v", ra, dec)
 	}

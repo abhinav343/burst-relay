@@ -26,6 +26,8 @@ import (
 	"github.com/twmb/franz-go/pkg/kerr"
 	"github.com/twmb/franz-go/pkg/kgo"
 	"github.com/twmb/franz-go/pkg/sasl/oauth"
+
+	"github.com/abhinav343/burst-relay/notice"
 )
 
 // Config says who you are and what you want to read.
@@ -48,8 +50,8 @@ type Config struct {
 	Topics []string
 	// Domain is gcn.nasa.gov, or test.gcn.nasa.gov for NASA's test system.
 	Domain string
-	// OnlyNew skips what NASA still holds from the past few days when the
-	// group is used for the first time.
+	// OnlyNew skips what NASA still holds from the past month when the group
+	// is used for the first time. Old heartbeats are always skipped.
 	OnlyNew bool
 
 	// The rest is for testing against a broker that is not NASA's.
@@ -125,6 +127,7 @@ func New(c Config) (*Client, error) {
 		kgo.HeartbeatInterval(c.SessionTimeout / 4),
 		kgo.ConsumeTopics(slices.Compact(slices.Sorted(slices.Values(c.Topics)))...),
 		kgo.ConsumeResetOffset(start),
+		kgo.AdjustFetchOffsetsFn(onlyNewHeartbeats),
 		kgo.DisableAutoCommit(),
 		// Keep our topics while we work on what we polled, so that nobody
 		// else in the group is given the same alerts meanwhile.
@@ -146,11 +149,20 @@ func New(c Config) (*Client, error) {
 	return &Client{kc: kc, Tokens: ts}, nil
 }
 
+// onlyNewHeartbeats starts the heartbeat at its end each time. NASA keeps a
+// month of them, and an old one does not show that the line is open now.
+func onlyNewHeartbeats(_ context.Context, at map[string]map[int32]kgo.Offset) (map[string]map[int32]kgo.Offset, error) {
+	for p := range at[notice.HeartbeatTopic] {
+		at[notice.HeartbeatTopic][p] = kgo.NewOffset().AtEnd()
+	}
+	return at, nil
+}
+
 // Ping checks that NASA's broker answers and accepts the sign-in.
 func (c *Client) Ping(ctx context.Context) error { return c.kc.Ping(ctx) }
 
 // Check asks the broker about each topic. A nil value means the topic can be
-// read; NASA only lists topics that had an alert in the last few days.
+// read, even if it holds no alerts. NASA does not have every topic all the time.
 func (c *Client) Check(ctx context.Context, topics []string) (map[string]error, error) {
 	l, err := kadm.NewClient(c.kc).ListTopics(ctx, topics...)
 	if err != nil {

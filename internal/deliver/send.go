@@ -5,6 +5,7 @@ import (
 	"context"
 	"crypto/hmac"
 	"crypto/sha256"
+	"crypto/tls"
 	"encoding/base64"
 	"encoding/json"
 	"errors"
@@ -122,10 +123,11 @@ type reply struct {
 	retryAfter time.Duration
 	err        error
 	took       time.Duration
+	said       string // the beginning of the answer
 }
 
-func post(ctx context.Context, hc *http.Client, sub store.Subscription, id string, p Payload, now time.Time) reply {
-	body, err := json.Marshal(p)
+func post(ctx context.Context, hc *http.Client, sub store.Subscription, id string, what any, now time.Time) reply {
+	body, err := json.Marshal(what)
 	if err != nil {
 		return reply{err: err}
 	}
@@ -147,9 +149,9 @@ func post(ctx context.Context, hc *http.Client, sub store.Subscription, id strin
 	}
 	defer resp.Body.Close()
 	said, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-	r.status = resp.StatusCode
+	r.status, r.said = resp.StatusCode, string(said)
 	if r.status < 200 || r.status > 299 {
-		r.err = fmt.Errorf("the receiver answered %d %s", r.status, oneLine(string(said)))
+		r.err = fmt.Errorf("the receiver answered %d %s", r.status, oneLine(r.said))
 		if r.status >= 300 && r.status < 400 {
 			r.err = fmt.Errorf("the receiver answered %d; redirects are not followed", r.status)
 		}
@@ -179,9 +181,17 @@ func plain(err error) error {
 	case errors.As(err, &ne) && ne.Timeout():
 		return errors.New("the receiver took too long")
 	}
-	var ue *url.Error
-	if errors.As(err, &ue) {
-		err = ue.Err
+	// The rest gets fixed words, because Go's own can hold a piece of what the
+	// other side said.
+	var cert *tls.CertificateVerificationError
+	var op *net.OpError
+	switch {
+	case errors.As(err, &cert):
+		return errors.New("the receiver's HTTPS certificate is not valid")
+	case errors.As(err, &op) && op.Op == "dial":
+		return errors.New("could not connect to the receiver")
+	case errors.As(err, &op), errors.Is(err, io.EOF), errors.Is(err, io.ErrUnexpectedEOF):
+		return errors.New("the receiver hung up without an answer")
 	}
-	return fmt.Errorf("could not reach the receiver: %s", oneLine(err.Error()))
+	return errors.New("the receiver did not answer as a web server does")
 }

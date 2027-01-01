@@ -31,11 +31,11 @@ func TestFile(t *testing.T) {
 }
 
 func TestFromEnvSaysEverythingThatIsWrong(t *testing.T) {
-	for k, v := range map[string]string{"DATABASE_URL": "", "GCN_CLIENT_ID": "x", "GCN_CLIENT_SECRET": "", "BURST_TOKEN": "short", "GCN_INSECURE": "maybe"} {
+	for k, v := range map[string]string{"DATABASE_URL": "", "GCN_CLIENT_ID": "x", "GCN_CLIENT_SECRET": "", "BURST_TOKEN": "short", "GCN_INSECURE": "maybe", "BURST_ACCOUNT_KEYS": "x"} {
 		t.Setenv(k, v)
 	}
 	_, err := FromEnv()
-	for _, want := range []string{"DATABASE_URL", "GCN_CLIENT_SECRET", "16 characters", "GCN_INSECURE"} {
+	for _, want := range []string{"DATABASE_URL", "GCN_CLIENT_SECRET", "16 characters", "GCN_INSECURE", "BURST_ACCOUNT_KEYS: key 1"} {
 		if err == nil || !strings.Contains(err.Error(), want) {
 			t.Errorf("%s not mentioned: %v", want, err)
 		}
@@ -44,8 +44,9 @@ func TestFromEnvSaysEverythingThatIsWrong(t *testing.T) {
 	t.Setenv("GCN_CLIENT_ID", "")
 	t.Setenv("BURST_TOKEN", "")
 	t.Setenv("GCN_INSECURE", "")
+	t.Setenv("BURST_ACCOUNT_KEYS", "")
 	t.Setenv("GCN_TOPICS", " a, b,,")
-	if c, err := FromEnv(); err != nil || len(c.Topics) != 2 || c.Topics[1] != "b" {
+	if c, err := FromEnv(); err != nil || len(c.Topics) != 2 || c.Topics[1] != "b" || c.Accounts != nil {
 		t.Fatal(c, err)
 	}
 }

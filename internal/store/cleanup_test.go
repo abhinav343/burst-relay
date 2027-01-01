@@ -23,7 +23,7 @@ func finish(t *testing.T, s *Store, state string, at time.Time, seqs ...int64) {
 
 func left(t *testing.T, s *Store, sub string) (seqs []int64) {
 	t.Helper()
-	for _, d := range must[[]Delivery](t)(s.Deliveries(ctx, sub, "", 500)) {
+	for _, d := range must[[]Delivery](t)(s.Deliveries(ctx, op, sub, "", 500)) {
 		seqs = append(seqs, d.NoticeSeq)
 	}
 	slices.Sort(seqs)
@@ -32,7 +32,7 @@ func left(t *testing.T, s *Store, sub string) (seqs []int64) {
 
 func TestCleanUpKeepsWhatIsNeeded(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{
 		msg(1, "fermi:1", "initial", nil), // old, and 2 is newer: goes
 		msg(2, "fermi:1", "update", nil),  // the newest of its event: stays
@@ -62,13 +62,13 @@ func TestCleanUpKeepsWhatIsNeeded(t *testing.T) {
 
 func TestRetractionAfterCleanUp(t *testing.T) {
 	s := open(t)
-	sharp := must[Subscription](t)(s.AddSubscription(ctx, "sharp", "http://x", filter.Filter{MaxErrorDeg: p(1)}, t0))
+	sharp := must[Subscription](t)(s.AddSubscription(ctx, op, "sharp", "http://x", filter.Filter{MaxErrorDeg: p(1)}, t0))
 	must[int](t)(s.Save(ctx, []Incoming{msg(1, "fermi:1", "initial", p(0.5)), msg(2, "fermi:1", "update", p(0.4))}, t0))
 	finish(t, s, "done", t0, 1, 2)
 	late := t0.Add(3 * KeepDeliveries)
 	must[int64](t)(s.CleanUp(ctx, late))
 	must[int](t)(s.Save(ctx, []Incoming{msg(3, "fermi:1", "retraction", nil)}, late))
-	d := must[[]Delivery](t)(s.Deliveries(ctx, sharp.ID, "pending", 0))
+	d := must[[]Delivery](t)(s.Deliveries(ctx, op, sharp.ID, "pending", 0))
 	if len(d) != 1 || d[0].AlertType != "retraction" || !d[0].Followed {
 		t.Fatalf("the late retraction was not queued: %+v", d)
 	}
@@ -76,7 +76,7 @@ func TestRetractionAfterCleanUp(t *testing.T) {
 
 func TestCleanUpInManySteps(t *testing.T) {
 	s := open(t)
-	must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	var in []Incoming
 	for i := range int64(2500) {
 		in = append(in, msg(i, "", "initial", nil))
@@ -92,7 +92,7 @@ func TestCleanUpInManySteps(t *testing.T) {
 
 func TestKeepCleanRunsByItself(t *testing.T) {
 	s := open(t)
-	sub := must[Subscription](t)(s.AddSubscription(ctx, "a", "http://x", filter.Filter{}, t0))
+	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
 	cctx, stop := context.WithCancel(ctx)
 	over := make(chan struct{})
 	go func() { defer close(over); s.KeepClean(cctx, 20*time.Millisecond, slog.New(slog.DiscardHandler)) }()

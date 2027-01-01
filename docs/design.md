@@ -50,11 +50,37 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 **Come back fast.** Kafka keeps the place of a program that vanished until a timeout. The relay signs in with a fixed member name, so after a crash it gets its topics back at once. Its unfinished webhook calls are also marked with its name, and it takes them up again as soon as it starts.
 
-**Silence has two meanings.** No alerts could mean a quiet sky or a broken connection. NASA sends a heartbeat about once a second, so the relay watches that, and says `silent` when it stops. After a minute of silence it opens a new connection, and then waits longer each time, up to five minutes, because every new connection asks NASA for a token.
+**Silence has two meanings.** No alerts could mean a quiet sky or a broken connection. NASA sends a heartbeat about once a second, so the relay watches that, and says `silent` when it stops. NASA keeps a month of old heartbeats, and the relay skips them, because they say nothing about the line now. After a minute of silence it opens a new connection, and then waits longer each time, up to five minutes, because every new connection asks NASA for a token.
 
 **Test alerts are off by default.** Subscriptions only get them if they ask.
 
 **Webhook addresses are not trusted.** The relay refuses to call private network addresses, checked after the name is looked up, and does not follow redirects. Payloads are signed as described at standardwebhooks.com.
+
+## Accounts
+
+Other people can have receivers too. They sign in with GitHub, so there are no passwords to look after, and a second program, `accounts`, knows who they are.
+
+**Two programs, and only one may fail.** The relay must not depend on anything new. `accounts` gives people a signed pass, and the relay checks the signature with a
+public key from its settings. It never asks `accounts` anything. If that program is down, nobody can sign in, and alerts go out as before.
+
+**The pass.** An ES256 JSON Web Token that is good for ten minutes. The relay accepts only this one algorithm, whatever the pass says about itself. It checks who made the pass, for whom, until when, and what it
+allows: `receivers` for managing one's own, `remove` for deleting everything an account has. Several public keys may be good at once, so the key can be changed without a break.
+
+**Everyone sees only their own.** Every question to the database about receivers carries the person who asks. A receiver that belongs to somebody else looks exactly like one that does not exist. The owner is a
+random id. The relay does not know anybody's name.
+
+**A receiver is asked first.** Otherwise people could aim the relay at a stranger's server. A new receiver, or one with a new address, gets a question and no alerts until it has answered. An answer that merely
+repeats the whole request does not count. The address is the one that was asked: if it changes during the check, the check starts again.
+
+**Deleting means deleting.** The relay goes first, then the account. If the relay does not answer, nothing is deleted, and the person is told. The other way round, their receivers would go on with nobody left who may
+stop them. What stays is the random id, in a list of ids that no longer count, because somebody may still hold a pass for it. The same list keeps deleted people out of a restored backup, and there is one like it for deleted API keys.
+
+**API keys** are random and long, so one quick hash is enough to store them safely. Passwords that people make up would need a slow one.
+
+**Limits.** One person can have 5 receivers and 5 keys. Requests are counted for each address and each account, in memory, because there is one relay. Private addresses are not limited. Checks and tests are also counted for each server they go to: somebody who deletes their account and
+signs in again is a new person to the relay, but the server they aim at is the same. Whoever runs the relay can block a GitHub user. Of them, only the GitHub number is kept.
+
+**Why Java?** To learn it and to show it. In a company I would keep one language for a system this small.
 
 ## Retry rule
 
@@ -83,6 +109,8 @@ Missions, kinds (burst, gravitational wave, neutrino, X-ray, radio, optical, cir
 | `internal/deliver` | store to webhooks |
 | `internal/api`, `internal/rpc` | HTTP and gRPC |
 | `internal/sim` | a stand-in for NASA's broker and sign-in page |
+| `internal/account`, `internal/limit` | checks passes, counts requests |
+| `accounts` | sign-in with GitHub, passes and API keys, in Java with Spring Boot |
 | `cmd/burst-relay` | the service |
 | `cmd/burstctl` | command line: watch, search, manage subscriptions |
 | `cmd/gcn-sim` | the stand-in as a program |
