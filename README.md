@@ -62,8 +62,8 @@ Without Docker you need Go and PostgreSQL. Run `go run ./cmd/gcn-sim` in one ter
 2. Copy `.env.example` to `.env` and put the client ID and secret in it.
 3. `docker compose -f compose.nasa.yaml up --build`, or `go run ./cmd/burst-relay` with your own PostgreSQL.
 
-`go run ./cmd/burst-relay check` only tries the sign-in and lists the topics you can read. The first start also fetches the past few days,
-which NASA still holds. Set `GCN_ONLY_NEW=yes` if you don't want them.
+`go run ./cmd/burst-relay check` only tries the sign-in and lists the topics you can read. The first start also fetches the past month,
+which NASA still holds. On 1 January 2027 that was about 2,500 alerts, and many of them came with a sky map of 1 MB. Set `GCN_ONLY_NEW=yes` if you don't want them.
 
 ## Get alerts out of it
 
@@ -116,7 +116,7 @@ err = c.Commit(ctx, msgs)                       // after you have dealt with the
 | `GCN_CLIENT_ID`, `GCN_CLIENT_SECRET` | from gcn.nasa.gov; without them only stored alerts are shown | |
 | `GCN_GROUP` | the name GCN remembers your place under | `burst-relay` |
 | `GCN_TOPICS` | topics to read, with commas | [this list](gcn/topics.go) |
-| `GCN_ONLY_NEW` | skip the past few days on the very first start | `no` |
+| `GCN_ONLY_NEW` | skip the past month on the very first start | `no` |
 | `BURST_HTTP`, `BURST_GRPC` | where to listen | `127.0.0.1:8088`, `127.0.0.1:9088` |
 | `BURST_TOKEN` | lets the person who runs the relay manage all receivers, at least 16 characters | nobody can |
 | `BURST_ACCOUNT_KEYS` | public keys of an accounts service, whose users then manage their own receivers | no accounts |

@@ -142,8 +142,17 @@ func TestErrorShapes(t *testing.T) {
 	}
 }
 
+// Super-Kamiokande counts right ascension from -180 to 180.
+func TestNegativeRightAscension(t *testing.T) {
+	n := Parse("gcn.notices.superk.sn_alert", []byte(`{"mission":"Super-Kamiokande","id":"SN.1","ra":-113.75,"dec":39.75,"ra_dec_error":0.5}`))
+	if n.ParseError != "" {
+		t.Fatal(n.ParseError)
+	}
+	wantPos(t, n, 246.25, 39.75, 0.5)
+}
+
 func TestBadPositionIsDroppedAndSaid(t *testing.T) {
-	for _, s := range []string{`"ra":361,"dec":0`, `"ra":10,"dec":-91`, `"ra":"x","dec":1`, `"ra":1`} {
+	for _, s := range []string{`"ra":361,"dec":0`, `"ra":-181,"dec":0`, `"ra":10,"dec":-91`, `"ra":"x","dec":1`, `"ra":1`} {
 		n := Parse("gcn.notices.x.y", []byte(`{`+s+`,"id":"1"}`))
 		if n.RA != nil || n.Dec != nil {
 			t.Errorf("%s: kept a bad position", s)

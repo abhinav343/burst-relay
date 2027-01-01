@@ -106,6 +106,6 @@ deleted with the first nightly backup after 30 days. If something goes wrong on 
 What people deleted after the backup was made, accounts and API keys, is taken out of it again, and whoever was blocked stays blocked. This needs the damaged database to
 still say who and what that was. If it can't, the script says so.
 
-NASA keeps the last few days of alerts, but the relay only asks for what came after its last place in the line. Alerts between the backup and the
+NASA keeps about a month of alerts, but the relay only asks for what came after its last place in the line. Alerts between the backup and the
 damage are fetched again if you also add a line `GCN_GROUP=` with a new name to `.env` and run `docker compose up --detach`: the relay then starts from the oldest alert NASA still has, and skips the ones it
 already stored.

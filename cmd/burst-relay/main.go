@@ -123,7 +123,7 @@ func check(ctx context.Context, cfg config.Config) error {
 		case err == nil:
 			fmt.Println("  yes      ", t)
 		case errors.Is(err, kerr.UnknownTopicOrPartition):
-			fmt.Println("  no alerts", t, "(none in the last few days)")
+			fmt.Println("  not there", t, "(NASA does not have this topic at the moment)")
 		default:
 			fmt.Println("  problem  ", t, err)
 		}
