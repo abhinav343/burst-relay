@@ -8,6 +8,8 @@
 | Alert lost when the database goes away | cut the database connection in the middle of a stream |
 | A strange alert blocks the ones behind it | feed broken JSON, broken XML, zero bytes, huge numbers and random bytes, and check that the next good alert arrives |
 | Topic rebuilt, offsets restart | same offsets with different content must be stored |
+| An alert is missing and nobody notices | take one out of the store; `compare` must name exactly that one, and must not say all is well when it could not look |
+| Comparing disturbs the relay | its group at Kafka must have the same members and the same place in every topic before and after |
 | Reader skips a number | many writers at once while a reader follows |
 | Retraction dropped by a filter | subscription with a position filter gets the retraction |
 | Update overtakes the first alert | receiver that fails the first alert several times |

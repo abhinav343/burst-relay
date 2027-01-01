@@ -65,6 +65,9 @@ Without Docker you need Go and PostgreSQL. Run `go run ./cmd/gcn-sim` in one ter
 `go run ./cmd/burst-relay check` only tries the sign-in and lists the topics you can read. The first start also fetches the past month,
 which NASA still holds. On 1 January 2027 that was about 2,500 alerts, and many of them came with a sky map of 1 MB. Set `GCN_ONLY_NEW=yes` if you don't want them.
 
+`go run ./cmd/burst-relay compare -since 24h` reads the last 24 hours from NASA once more and looks for each alert in the database, by its place in NASA's stream and
+its hash. It only reads, and the relay can keep running meanwhile. It ends with code 0 if nothing is missing, 1 if something is, which it then lists, and 2 if it could not find out. What `GCN_ONLY_NEW` skipped counts as missing.
+
 ## Get alerts out of it
 
 **Webhooks.** Add a receiver on the page or from the command line:
