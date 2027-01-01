@@ -132,9 +132,11 @@ func New(c Config) (*Client, error) {
 		// Keep our topics while we work on what we polled, so that nobody
 		// else in the group is given the same alerts meanwhile.
 		kgo.BlockRebalanceOnPoll(),
-		// A sky map can make one alert several megabytes long.
-		kgo.FetchMaxBytes(32 << 20),
-		kgo.FetchMaxPartitionBytes(16 << 20),
+		// Ask for little at a time. An answer that is not here after 15 seconds
+		// is dropped and asked for again, and on a slow line 32 MB never were.
+		// A single alert that is longer than this still comes, whole.
+		kgo.FetchMaxBytes(4 << 20),
+		kgo.FetchMaxPartitionBytes(4 << 20),
 	}
 	if c.Instance != "" {
 		opts = append(opts, kgo.InstanceID(c.Instance))

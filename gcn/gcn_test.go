@@ -2,8 +2,10 @@ package gcn_test
 
 import (
 	"context"
+	"crypto/rand"
 	"errors"
 	"fmt"
+	"net"
 	"strings"
 	"testing"
 	"time"
@@ -176,6 +178,40 @@ func TestBigAlert(t *testing.T) {
 	if got := read(t, c, 1); len(got[0].Value) != 4<<20-2000 {
 		t.Fatal(len(got[0].Value))
 	}
+}
+
+// slowLine lets so many bytes a second through.
+type slowLine struct {
+	net.Conn
+	rate int
+}
+
+func (s slowLine) Read(b []byte) (int, error) {
+	n, err := s.Conn.Read(b[:min(len(b), 64<<10)])
+	time.Sleep(time.Duration(n) * time.Second / time.Duration(s.rate))
+	return n, err
+}
+
+// A request that takes too long is dropped and asked again from the start. If
+// one asks for more than the line carries in that time, nothing ever arrives.
+// Here that is 8 MB in 2 seconds. From India to NASA it was 11 MB in 15.
+func TestManyBigAlertsOverASlowLine(t *testing.T) {
+	s, cfg := start(t, "a")
+	big := make([]byte, 1<<20-2000)
+	for range 12 {
+		rand.Read(big) // so that it cannot be made smaller on the way
+		if err := s.Publish(context.Background(), "a", big); err != nil {
+			t.Fatal(err)
+		}
+	}
+	cfg.Options = append(cfg.Options, kgo.RequestTimeoutOverhead(2*time.Second),
+		kgo.Dialer(func(ctx context.Context, network, host string) (net.Conn, error) {
+			c, err := new(net.Dialer).DialContext(ctx, network, host)
+			return slowLine{c, 4 << 20}, err
+		}))
+	c := client(t, cfg)
+	defer c.Close()
+	read(t, c, 12)
 }
 
 func TestConfigSaysWhatIsMissing(t *testing.T) {
