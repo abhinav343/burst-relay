@@ -1,0 +1,44 @@
+# Settings come from the environment. docs/running.md says which.
+accounts:
+  site: ${SITE}
+  version: ${VERSION:dev}
+  github:
+    client-id: ${GITHUB_CLIENT_ID}
+    client-secret: ${GITHUB_CLIENT_SECRET}
+    authorize: ${GITHUB_AUTHORIZE:https://github.com/login/oauth/authorize}
+    token: ${GITHUB_TOKEN_URL:https://github.com/login/oauth/access_token}
+    user: ${GITHUB_USER_URL:https://api.github.com/user}
+
+spring:
+  application.name: accounts
+  main.banner-mode: "off"
+  datasource:
+    url: ${DATABASE_URL}
+    username: ${DATABASE_USER}
+    password: ${DATABASE_PASSWORD}
+    hikari:
+      schema: accounts
+      maximum-pool-size: 5
+      connection-timeout: 5000 # milliseconds
+  flyway.schemas: accounts
+  jpa:
+    open-in-view: false
+    hibernate.ddl-auto: validate # Flyway makes the tables; this only compares
+  jackson.property-naming-strategy: SNAKE_CASE
+
+server:
+  port: 8090
+  shutdown: graceful
+  forward-headers-strategy: native # Caddy says who is calling, and that it was over HTTPS
+  servlet.session:
+    timeout: 8h
+    cookie:
+      name: __Host-burst # browsers only take this name over HTTPS and for this one site
+      path: /
+      secure: true
+      http-only: true
+      same-site: lax # not strict: people come back from github.com
+
+management:
+  server.port: 8091 # not for the internet
+  endpoints.web.exposure.include: health
