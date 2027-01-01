@@ -72,7 +72,8 @@ save)
   name=burst-$(date -u +%Y%m%dT%H%M%SZ).dump
   tmp=$(mktemp)
   trap 'rm -f "$tmp"' EXIT
-  $pg pg_dump -U "$user" -Fc "$db" > "$tmp"
+  # The sky maps of test alerts are large, and only kept for 7 days anyway.
+  $pg pg_dump -U "$user" -Fc --exclude-table-data=test_maps "$db" > "$tmp"
   # Read it to the end: a file that was cut short has a good beginning.
   $pg pg_restore -f /dev/null < "$tmp" || fail "the new backup cannot be read, so it was not kept"
   azure "$store/$name" -T "$tmp" -H "x-ms-blob-type: BlockBlob" -H "Content-MD5: $(openssl dgst -md5 -binary "$tmp" | base64)" > /dev/null

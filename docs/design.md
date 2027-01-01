@@ -40,6 +40,8 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 **Tables change in numbered steps.** Each file in `internal/store/migrations` runs once, and the database remembers which ones it has had. Relays that start together take turns. A step must also suit the version of the relay before it, because that is the one that comes back if a release goes wrong.
 
+**Large test sky maps lie apart.** The gravitational-wave detectors send test alerts all day, each with a sky map of about a megabyte. Those originals were nearly all of the database, though they only stay for 7 days. They have a table of their own, `test_maps`, so that the nightly backup can leave them out. What was read from the alert, and its hash, stay with all the others. Originals that an older version stored are moved over one at a time with a rest in between: a new alert is only saved once the disk has everything that was written before it, and large steps made it wait.
+
 **The clean-up leaves one delivery for each event.** That is how the relay knows that a receiver was told about the event and must get the corrections too. Everything else about a finished delivery goes after 30 days.
 
 **Webhooks can repeat, and say so.** If the relay dies after the receiver said OK but before saving that, it must send again. The `webhook-id` header stays the same for every try, so the receiver can drop repeats.

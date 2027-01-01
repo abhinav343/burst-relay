@@ -195,8 +195,8 @@ func insertNotice(ctx context.Context, tx pgx.Tx, x Incoming, now time.Time) (se
 	if !x.Published.IsZero() {
 		published = &x.Published
 	}
-	raw := x.Raw
-	if raw == nil {
+	raw, apart := x.Raw, isTestMap(&x)
+	if raw == nil || apart {
 		raw = []byte{}
 	}
 	err = tx.QueryRow(ctx, `
@@ -209,6 +209,10 @@ func insertNotice(ctx context.Context, tx pgx.Tx, x Incoming, now time.Time) (se
 		n.Format, n.Mission, n.Instrument, n.Kind, n.EventKey, n.EventName, n.AlertType, n.Test, n.NotABurst, n.Title,
 		n.TriggerTime, n.AlertTime, n.RA, n.Dec, n.ErrorDeg, n.Containment, n.FAR, n.HasSkymap, n.SkymapURL, n.ParseError, x.Trace,
 	).Scan(&seq)
+	if err != nil || !apart {
+		return seq, err
+	}
+	_, err = tx.Exec(ctx, `INSERT INTO test_maps (seq, raw) VALUES ($1, $2)`, seq, x.Raw)
 	return seq, err
 }
 
@@ -245,7 +249,8 @@ type Stored struct {
 	notice.Notice
 }
 
-const noticeCols = `seq, source, topic, partition, kafka_offset, received_at, published_at, octet_length(raw),
+const noticeCols = `seq, source, topic, partition, kafka_offset, received_at, published_at,
+	octet_length(raw) + coalesce((SELECT octet_length(m.raw) FROM test_maps m WHERE m.seq = notices.seq), 0),
 	format, mission, instrument, kind, event_key, event_name, alert_type, is_test, not_a_burst, title,
 	trigger_time, alert_time, ra, dec, error_deg, containment, far_hz, has_skymap, skymap_url, parse_error, traceparent`
 
@@ -312,7 +317,8 @@ func (s *Store) Raw(ctx context.Context, seq int64) ([]byte, string, error) {
 	var b []byte
 	var format string
 	var gone bool
-	err := s.pool.QueryRow(ctx, `SELECT raw, format, raw = '' AND sha256 <> sha256(raw) FROM notices WHERE seq = $1`, seq).Scan(&b, &format, &gone)
+	err := s.pool.QueryRow(ctx, `SELECT coalesce(m.raw, n.raw), n.format, m.raw IS NULL AND n.raw = '' AND n.sha256 <> sha256(n.raw)
+		FROM notices n LEFT JOIN test_maps m ON m.seq = n.seq WHERE n.seq = $1`, seq).Scan(&b, &format, &gone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
 	} else if gone {

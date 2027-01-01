@@ -160,6 +160,28 @@ class Backup(unittest.TestCase):
         self.assertEqual(self.sql("postgres", f"SELECT count(*) FROM pg_database WHERE datname LIKE '{self.db}_try%'"), "0", "the trial database was left behind")
         self.assertEqual(self.sql(self.db, "SELECT count(*) FROM notices"), "3000", "the live database was touched")
 
+    def test_sky_maps_of_tests_stay_out(self):
+        # A server that has not made the new table yet gets the new script first.
+        self.assertEqual(self.run_it("save").returncode, 0)
+        [(before, dump)] = self.azure.files.items()
+        (self.dir / before).write_bytes(dump)
+        self.azure.files.clear()
+        up = (DEPLOY.parent / "internal/store/migrations/00004_test_maps.sql").read_text()
+        self.sql(self.db, up + "INSERT INTO test_maps SELECT seq, sha256(raw::bytea) FROM notices WHERE seq <= 7;")
+        time.sleep(1.1)  # the name has the second in it
+        r = self.run_it("save")
+        self.assertEqual(r.returncode, 0, r.stderr)
+        [(after, dump)] = self.azure.files.items()
+        (self.dir / after).write_bytes(dump)
+        for name in (before, after):
+            r = self.run_it("try", name)
+            self.assertEqual(r.returncode, 0, r.stderr)
+            self.assertIn("3000 alerts, 2 receivers", r.stdout)
+        r = self.run_it("restore", after)
+        self.assertEqual(r.returncode, 0, r.stderr)
+        self.assertEqual(self.sql(self.db, "SELECT count(*) FROM notices"), "3000")
+        self.assertEqual(self.sql(self.db, "SELECT count(*) FROM test_maps"), "0", "the backup has the sky maps in it")
+
     def test_a_dump_that_fails(self):
         self.nothing_saved(self.run_it("save", DB="no_such_database"))
 

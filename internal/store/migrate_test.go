@@ -91,11 +91,11 @@ func TestOlderVersionStillStarts(t *testing.T) {
 	s.Close()
 }
 
-// The version before knows nothing of the newest column, and a release may have
-// both running on the same tables.
+// The version before knows nothing of the newest tables and columns, and a
+// release may have both running side by side.
 func TestOldVersionRunsOnNewTables(t *testing.T) {
 	ctx, s := context.Background(), open(t)
-	if v := tableVersion(t, s); v != 3 {
+	if v := tableVersion(t, s); v != 4 {
 		t.Fatalf("table version %d; does this test suit it?", v)
 	}
 	var seq int64
@@ -111,43 +111,66 @@ func TestOldVersionRunsOnNewTables(t *testing.T) {
 	if n, err := s.Notice(ctx, seq); err != nil || n.Title != "kept" || n.Trace != "" {
 		t.Fatalf("%+v, %v", n, err)
 	}
+
+	// It does not find a sky map that is in a table of its own, but it has to
+	// say so and not hand out nothing as if it were the original.
+	x := withMap(8, true)
+	must[int](t)(s.Save(ctx, []Incoming{x}, t0))
+	var b []byte
+	var format string
+	var gone bool
+	if err := s.pool.QueryRow(ctx, `SELECT raw, format, raw = '' AND sha256 <> sha256(raw) FROM notices WHERE kafka_offset = 8`).Scan(&b, &format, &gone); err != nil || !gone {
+		t.Errorf("the version before says gone = %v, %v", gone, err)
+	}
+	if got := must[[]Key](t)(s.Missing(ctx, x.Source, []Key{key(x)})); len(got) != 0 {
+		t.Errorf("missing %v", got)
+	}
 }
 
-// A change of the table has to wait for whoever reads it, such as the nightly
-// backup, and everybody else then waits behind the change. Better to give up.
+// A change of the table has to wait for whoever uses it, and everybody else then
+// waits behind the change. Better to give up.
 func TestTableChangeDoesNotHoldEverybodyUp(t *testing.T) {
 	t.Parallel()
-	ctx, url := context.Background(), pgtest.URL(t)
-	s, err := Open(ctx, url)
-	if err != nil {
-		t.Fatal(err)
+	for _, c := range []struct{ name, undo, busy string }{
+		{"00003 and the nightly backup", `DROP TABLE test_maps; ALTER TABLE notices DROP COLUMN traceparent; DELETE FROM goose_db_version WHERE version_id >= 3`,
+			`SELECT count(*) FROM notices`},
+		{"00004 and a long write", `DROP TABLE test_maps; DELETE FROM goose_db_version WHERE version_id >= 4`,
+			`UPDATE notices SET title = '' WHERE false`},
+	} {
+		t.Run(c.name, func(t *testing.T) { // in turn: a relay that starts waits for others that start
+			ctx, url := context.Background(), pgtest.URL(t)
+			s, err := Open(ctx, url)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer s.Close()
+			if _, err := s.pool.Exec(ctx, c.undo); err != nil {
+				t.Fatal(err)
+			}
+			busy, err := s.pool.Begin(ctx)
+			if err != nil {
+				t.Fatal(err)
+			}
+			defer busy.Rollback(ctx)
+			if _, err := busy.Exec(ctx, c.busy); err != nil {
+				t.Fatal(err)
+			}
+			began := time.Now()
+			octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+			defer cancel()
+			if x, err := Open(octx, url); err == nil {
+				x.Close()
+				t.Error("it changed a table that somebody was using")
+			}
+			if took := time.Since(began); took > 10*time.Second {
+				t.Errorf("it stood in the way for %v", took)
+			}
+			busy.Rollback(ctx)
+			x, err := Open(ctx, url)
+			if err != nil {
+				t.Fatal("and later:", err)
+			}
+			x.Close()
+		})
 	}
-	defer s.Close()
-	if _, err := s.pool.Exec(ctx, `ALTER TABLE notices DROP COLUMN traceparent; DELETE FROM goose_db_version WHERE version_id = 3`); err != nil {
-		t.Fatal(err)
-	}
-	backup, err := s.pool.Begin(ctx)
-	if err != nil {
-		t.Fatal(err)
-	}
-	defer backup.Rollback(ctx)
-	if _, err := backup.Exec(ctx, `SELECT count(*) FROM notices`); err != nil {
-		t.Fatal(err)
-	}
-	began := time.Now()
-	octx, cancel := context.WithTimeout(ctx, 20*time.Second)
-	defer cancel()
-	if x, err := Open(octx, url); err == nil {
-		x.Close()
-		t.Error("it changed a table that somebody was reading")
-	}
-	if took := time.Since(began); took > 10*time.Second {
-		t.Errorf("it stood in the way for %v", took)
-	}
-	backup.Rollback(ctx)
-	x, err := Open(ctx, url)
-	if err != nil {
-		t.Fatal("and later:", err)
-	}
-	x.Close()
 }
