@@ -184,7 +184,7 @@ jobs:
       - if: failure()
         working-directory: deploy
         run: |
-          sudo ss --listening --tcp --numeric --processes # once, something else already had port 443
+          sudo ss --listening --tcp --numeric --processes # some of GitHub's machines have a program of their own on port 443
           docker compose --profile accounts logs
 
   image:

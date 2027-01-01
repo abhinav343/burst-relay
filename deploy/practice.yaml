@@ -21,6 +21,8 @@ services:
     command: python /fake_github.py 9191
     volumes: ["../e2e/fake_github.py:/fake_github.py:ro"]
     ports: ["127.0.0.1:9191:9191"]
+  caddy:
+    ports: !override ["127.0.0.1:80:80", "127.0.0.1:443:443"] # for your own computer only
   sim:
     image: ghcr.io/abhinav343/burst-relay:${TAG}
     entrypoint: ["/gcn-sim", "-gap", "3s"]
