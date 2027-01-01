@@ -75,6 +75,29 @@ jobs:
       - run: pip install -r e2e/requirements.txt
       - run: pytest e2e
 
+  accounts:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    services:
+      postgres:
+        image: postgres:17-alpine
+        env:
+          POSTGRES_PASSWORD: ci-only
+        ports: ["5432:5432"]
+        options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
+    env:
+      TEST_DATABASE_URL: postgres://postgres:ci-only@localhost:5432/postgres?sslmode=disable
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-java@v6
+        with:
+          distribution: temurin
+          java-version: "25"
+          cache: maven
+          cache-dependency-path: accounts/pom.xml
+      - run: mvn --batch-mode --no-transfer-progress verify
+        working-directory: accounts
+
   docker:
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -91,9 +114,17 @@ jobs:
 
   server:
     runs-on: ubuntu-latest
-    timeout-minutes: 10
+    timeout-minutes: 20
+    env:
+      COMPOSE_FILE: compose.yaml:practice.yaml
     steps:
       - uses: actions/checkout@v7
+      - uses: actions/setup-go@v7
+        with:
+          go-version-file: go.mod
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.14"
       - run: shellcheck deploy/*.sh scripts/*.sh
       - uses: hashicorp/setup-terraform@v4
       - run: terraform init && terraform fmt -check && terraform validate && terraform test
@@ -106,7 +137,6 @@ jobs:
             -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" -e "s/^BURST_TOKEN=.*/BURST_TOKEN=$(openssl rand -hex 24)/" \
             -e 's/^TAG=.*/TAG=practice/' env.example > .env
           mkdir -p state && echo 2027-01-01T00:00:00Z > state/backup.txt
-          export COMPOSE_FILE=compose.yaml:practice.yaml
           docker compose up --detach
           get() { curl --silent --insecure --fail --retry 60 --retry-delay 1 --retry-all-errors "https://localhost$1"; }
           get /readyz
@@ -118,12 +148,44 @@ jobs:
             --data-binary @- --output - https://localhost/burstrelay.v1.RelayService/ListNotices | grep --text --ignore-case 'content-type: application/grpc'
           docker compose exec -T db pg_dump -U burst -Fc burst > burst-practice.dump
           ./backup.sh try burst-practice.dump
+      - name: The relay starts while accounts is down
+        working-directory: deploy
+        run: |
+          docker build --build-arg VERSION=practice --tag ghcr.io/abhinav343/burst-relay-accounts:practice ../accounts
+          sed -i -e 's/^COMPOSE_PROFILES=.*/COMPOSE_PROFILES=accounts/' -e 's/^GITHUB_CLIENT_ID=.*/GITHUB_CLIENT_ID=practice-client/' \
+            -e 's/^GITHUB_CLIENT_SECRET=.*/GITHUB_CLIENT_SECRET=practice-secret/' .env
+          ./keys.sh
+          ./accounts-db.sh
+          docker compose down
+          docker compose up --detach db relay sim caddy
+          get() { curl --silent --insecure --fail --retry 60 --retry-delay 1 --retry-all-errors "https://localhost$1"; }
+          get /readyz
+          get /v1/status | tee /dev/stderr | grep --quiet '"accounts":true'
+          test "$(curl --silent --insecure --output /dev/null --write-out '%{http_code}' https://localhost/account/version)" = 502
+          docker compose up --detach
+          get /account/version | tee /dev/stderr | grep --quiet '"version":"practice"'
+          echo "accounts cannot read what belongs to the relay:"
+          docker compose exec -T db psql -U accounts -d burst -c 'SELECT count(*) FROM subscriptions' 2>&1 | tee /dev/stderr | grep --quiet 'permission denied'
+      - name: Two people use it, also while accounts is stopped and after a restored backup
+        env:
+          SITE_URL: https://localhost
+          RECEIVER_HOST: host.docker.internal
+          ACCOUNTS_STOP: cd deploy && docker compose stop accounts
+          ACCOUNTS_START: cd deploy && docker compose start accounts
+          # The stand-in for NASA lives in the relay's network, so it has to start again after the relay did.
+          RESTORE: cd deploy && docker compose exec -T db pg_dump -U burst -Fc burst > burst-now.dump && ./backup.sh restore burst-now.dump && docker compose restart sim
+        run: |
+          (cd deploy && docker compose exec -T caddy cat /data/caddy/pki/authorities/local/root.crt) > "$RUNNER_TEMP/ca.crt"
+          pip install -r e2e/requirements.txt
+          SITE_CA=$RUNNER_TEMP/ca.crt pytest e2e/test_accounts.py
+      - name: How much memory each program uses
+        run: docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
       - if: failure()
         working-directory: deploy
-        run: docker compose -f compose.yaml -f practice.yaml logs
+        run: docker compose --profile accounts logs
 
   image:
-    needs: [go, pages-and-tools, docker, server]
+    needs: [go, accounts, pages-and-tools, docker, server]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
@@ -136,13 +198,17 @@ jobs:
         env:
           TOKEN: ${{ github.token }}
         run: |
-          image=ghcr.io/abhinav343/burst-relay:${GITHUB_SHA::7}
-          docker build --build-arg VERSION="${GITHUB_SHA::7}" --label org.opencontainers.image.source=https://github.com/abhinav343/burst-relay --tag "$image" .
+          build() { docker build --build-arg VERSION="${GITHUB_SHA::7}" --label org.opencontainers.image.source=https://github.com/abhinav343/burst-relay --tag "$1" "$2"; }
+          relay=ghcr.io/abhinav343/burst-relay:${GITHUB_SHA::7}
+          accounts=ghcr.io/abhinav343/burst-relay-accounts:${GITHUB_SHA::7}
+          build "$relay" .
+          build "$accounts" accounts
           echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
-          docker push "$image"
+          docker push "$accounts"
+          docker push "$relay" # last, because the server looks for this one first
 
   page:
-    needs: [go, pages-and-tools, docker, server]
+    needs: [go, accounts, pages-and-tools, docker, server]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10

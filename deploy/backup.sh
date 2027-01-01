@@ -4,6 +4,7 @@
 #   backup.sh list         what is there, oldest first
 #   backup.sh fetch NAME   get one back into this folder
 #   backup.sh try NAME     restore it into a database of its own, count, remove that again
+#   backup.sh restore NAME go back to it for real; the database from before is kept beside it
 set -eu
 umask 077
 cd "$(dirname "$0")"
@@ -35,6 +36,9 @@ checked() {
   esac
 }
 
+sql() { $pg psql -U "$user" -v ON_ERROR_STOP=1 -Atq "$@"; }
+has() { [ "$(sql -d "$1" -c "SELECT to_regclass('$2') IS NOT NULL")" = t ]; }
+
 case ${1:-} in
 save)
   name=burst-$(date -u +%Y%m%dT%H%M%SZ).dump
@@ -65,10 +69,32 @@ try)
   $pg createdb -U "$user" "$trial"
   trap '$pg dropdb -U "$user" "$trial"' EXIT
   $pg pg_restore -U "$user" -d "$trial" --exit-on-error --no-owner < "$2"
-  $pg psql -U "$user" -d "$trial" -v ON_ERROR_STOP=1 -Atqc "SET timezone = 'UTC'" -c "SELECT (SELECT count(*) FROM notices) || ' alerts, ' ||
+  sql -d "$trial" -c "SET timezone = 'UTC'" -c "SELECT (SELECT count(*) FROM notices) || ' alerts, ' ||
     (SELECT count(*) FROM subscriptions) || ' receivers, the newest alert came at ' || coalesce((SELECT max(received_at)::text FROM notices), 'no time')"
+  if has "$trial" accounts.accounts; then sql -d "$trial" -c "SELECT count(*) || ' accounts' FROM accounts.accounts"; fi
+  ;;
+restore)
+  checked "${2:-}"
+  [ -f "$2" ] || fail "$2 is not here. Get it with: backup.sh fetch $2"
+  new=${db}_new_$$
+  before=${db}_before_$(date -u +%Y%m%d_%H%M%S)
+  $pg createdb -U "$user" "$new"
+  $pg pg_restore -U "$user" -d "$new" --exit-on-error --no-owner < "$2" || { $pg dropdb -U "$user" "$new"; fail "$2 cannot be restored, so nothing was changed"; }
+  docker compose --profile accounts stop relay accounts
+  # Whoever deleted their account after this backup was made must not come back
+  # with it. Nothing is left of them but a number that says they are gone.
+  if has "$new" removed_owners; then
+    gone=$(sql -d "$db" -c "SELECT format('INSERT INTO removed_owners VALUES (%L, %L) ON CONFLICT DO NOTHING;', owner, removed_at) FROM removed_owners") ||
+      echo "backup.sh: the old database does not say who deleted their account since, so they may be back" >&2
+    printf '%s\n' "$gone" "DELETE FROM subscriptions WHERE owner IN (SELECT owner FROM removed_owners);" | sql -d "$new"
+    if has "$new" accounts.accounts; then sql -d "$new" -c "DELETE FROM accounts.accounts WHERE id::text IN (SELECT owner FROM removed_owners)"; fi
+  fi
+  sql -d postgres -c "ALTER DATABASE \"$db\" RENAME TO \"$before\"" -c "ALTER DATABASE \"$new\" RENAME TO \"$db\""
+  if grep -q '^ACCOUNTS_DB_PASSWORD=.' .env; then ./accounts-db.sh; fi
+  docker compose up --detach
+  echo "$2 is in use. The database from before is called $before"
   ;;
 *)
-  fail "usage: backup.sh save | list | fetch NAME | try NAME"
+  fail "usage: backup.sh save | list | fetch NAME | try NAME | restore NAME"
   ;;
 esac

@@ -5,7 +5,8 @@ It needs the setup from deploy/practice.yaml with accounts switched on. CI shows
   SITE_CA          file with the certificate burstctl should believe
   RECEIVER_HOST    the name under which the relay finds this computer
   ACCOUNTS_STOP    command that stops accounts
-  ACCOUNTS_START   command that starts it again"""
+  ACCOUNTS_START   command that starts it again
+  RESTORE          command that makes a backup and goes back to it"""
 
 import json
 import os
@@ -166,6 +167,22 @@ def test_alerts_go_out_while_accounts_is_stopped(two, receiver):
     sign_in(dan, "dan")
     dan.wait.until(lambda d: text(d, ".sub h3") == "dome")
     delete_account(dan, "dan")
+
+
+def test_a_backup_brings_receivers_and_accounts_back(two, receiver):
+    eve, _ = two
+    sign_in(eve, "eve")
+    add(eve, "dome", receiver.url)
+    eve.wait.until(lambda d: button(d, "Check it", ".sub"))
+    click(eve, button(eve, "Check it", ".sub"))
+    until(receiver.alerts, 60)
+    subprocess.run(os.environ["RESTORE"], shell=True, check=True)
+    until(lambda: eve.execute_script("return fetch('/account/version').then(r => r.ok)"), 90)
+    before = len(receiver.alerts())
+    until(lambda: len(receiver.alerts()) > before, 60)
+    sign_in(eve, "eve")
+    eve.wait.until(lambda d: text(d, ".sub h3") == "dome")
+    delete_account(eve, "eve")
 
 
 def test_phone_has_no_sideways_scroll(two, receiver):

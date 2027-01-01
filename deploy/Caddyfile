@@ -16,6 +16,10 @@
 	handle @grpc {
 		reverse_proxy h2c://relay:9088
 	}
+	@accounts path /account /account/* /oauth2/* /login/oauth2/*
+	handle @accounts {
+		reverse_proxy accounts:8090
+	}
 	handle {
 		reverse_proxy relay:8088
 	}

@@ -24,11 +24,33 @@ services:
       BURST_HTTP: :8088
       BURST_GRPC: :9088
       BURST_TOKEN: ${BURST_TOKEN:?is not set in .env}
+      BURST_PROXY: "yes" # every caller comes through Caddy, which says who it is
+      BURST_ACCOUNT_KEYS: ${ACCOUNTS_CHECK_KEYS:-}
       GCN_CLIENT_ID: ${GCN_CLIENT_ID:?is not set in .env}
       GCN_CLIENT_SECRET: ${GCN_CLIENT_SECRET:?is not set in .env}
       GCN_GROUP: ${GCN_GROUP:-burst-relay}
       GOMEMLIMIT: 256MiB
     ports: ["127.0.0.1:8088:8088", "127.0.0.1:9088:9088"] # for someone who is signed in to the server
+  # Starts only with COMPOSE_PROFILES=accounts in .env. The relay does not wait
+  # for it and never asks it anything.
+  accounts:
+    profiles: [accounts]
+    image: ghcr.io/abhinav343/burst-relay-accounts:${TAG}
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    mem_limit: 450m
+    environment:
+      SITE: https://${SITE}
+      DATABASE_URL: jdbc:postgresql://db:5432/burst
+      DATABASE_USER: accounts
+      DATABASE_PASSWORD: ${ACCOUNTS_DB_PASSWORD:-}
+      RELAY_URL: http://relay:8088
+      GITHUB_CLIENT_ID: ${GITHUB_CLIENT_ID:-}
+      GITHUB_CLIENT_SECRET: ${GITHUB_CLIENT_SECRET:-}
+      ACCOUNTS_SIGNING_KEY: ${ACCOUNTS_SIGNING_KEY:-}
+      ACCOUNTS_CHECK_KEYS: ${ACCOUNTS_CHECK_KEYS:-}
+    ports: ["127.0.0.1:8090:8090"] # for switch.sh
   caddy:
     image: caddy:2-alpine
     restart: unless-stopped

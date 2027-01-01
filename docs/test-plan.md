@@ -22,6 +22,13 @@
 | A new version does not start | the server must go back to the one before |
 | The public record says “up” without having looked | skipped and late checks must show as gaps |
 | Webhook used to reach a private network | private, loopback and link-local addresses, by number and by name |
+| Ben sees or changes what Ann has | every call about receivers, as the wrong person, must answer as if there were nothing |
+| A false pass is believed | 21 kinds: no signature, another algorithm, another key, too old, for somebody else, changed after signing |
+| The relay is aimed at a stranger's server | a receiver that does not answer the check, answers wrongly, or repeats the request gets no alert |
+| Signing in breaks, and alerts with it | stop accounts while alerts arrive, and start the relay without it |
+| A deleted account leaves something behind | its receivers, keys and open sessions must all be gone, also after a restored backup |
+| Two requests at once get round a limit | eight new keys or receivers at the same moment must give five |
+| One person uses up the relay | 30 guesses in a row, and more streams than allowed |
 
 ## The crash experiment
 

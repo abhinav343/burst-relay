@@ -36,9 +36,38 @@ line (`az`), an SSH key, and client credentials from [gcn.nasa.gov/quickstart](h
 
 The Terraform state stays on your computer, in `deploy/terraform`. It has no secrets in it, but without it Terraform forgets what it made, so keep a copy.
 
+## Letting other people in
+
+With accounts switched on, people sign in with GitHub on the page and manage their own receivers. Without it, only you can add receivers, with your
+`BURST_TOKEN`. Accounts is a second program and needs more memory than the free server has: run `terraform apply` with `TF_VAR_size=Standard_B2als_v2` first, and look at
+the price before you do.
+
+1. On GitHub, under Settings, Developer settings, OAuth Apps, register an app. The homepage is `https://ADDRESS` and the callback is
+   `https://ADDRESS/login/oauth2/code/github`.
+2. On the server, in `/opt/burst-relay`, put the app's client ID and secret into `.env`, and set `COMPOSE_PROFILES=accounts`.
+3. Run these. The first makes the keys and a password, and shows none of them. The second gives accounts its own corner of the database.
+
+   ```
+   ./keys.sh
+   ./accounts-db.sh
+   docker compose up --detach
+   ```
+
+4. Sign in on the page, add a receiver and press "Check it".
+
+If accounts stops, nobody can sign in, but alerts still go out. To switch it off again, run `docker compose stop accounts`, and empty `COMPOSE_PROFILES`
+and `ACCOUNTS_CHECK_KEYS`. People's receivers then stay as they are, and you can manage them with your `BURST_TOKEN`.
+
+To change the signing key, empty the line `ACCOUNTS_SIGNING_KEY` and run `./keys.sh` and `docker compose up --detach`. The old key stays good until you
+take it out of `ACCOUNTS_CHECK_KEYS`. If somebody may have copied it, do that at once. Everyone then gets a new pass by themselves.
+
+To try all of this on your own computer with made-up alerts and a pretend GitHub, see the job `server` in
+[ci.yml](../.github/workflows/ci.yml).
+
 ## Every time after that
 
-`deploy/update.sh relay@ADDRESS TAG`. If the new version does not say its own name within 90 seconds, the one before is started again. Alerts that
+`deploy/update.sh relay@ADDRESS TAG`. If the new version does not say its own name within 90 seconds, the one before is started again. The relay and
+accounts always change together. Alerts that
 come in meanwhile wait at NASA, and the relay picks them up when it is back. To go back by hand, give the older TAG.
 
 ## When something is wrong
@@ -54,17 +83,15 @@ GitHub sends an e-mail when a job of the outside check fails, once for each prob
 
 ## Getting a backup back for real
 
-This puts the backup into a new database and then swaps the two, so the damaged one is still there if you need it.
-
 ```
 cd /opt/burst-relay
 ./backup.sh fetch NAME
-docker compose stop relay
-docker compose exec -T db createdb -U burst restored
-docker compose exec -T db pg_restore -U burst -d restored --exit-on-error --no-owner < NAME
-docker compose exec -T db psql -U burst -d postgres -c 'ALTER DATABASE burst RENAME TO damaged' -c 'ALTER DATABASE restored RENAME TO burst'
-docker compose start relay
+./backup.sh restore NAME
 ```
+
+This puts the backup into a new database and then swaps the two. The one from before stays there under another name, which the script tells you. People who
+deleted their account after the backup was made are taken out of it again, as long as the damaged database can still say who they were. If it can't, the
+script says so.
 
 NASA keeps the last few days of alerts, but the relay only asks for what came after its last place in the line. Alerts between the backup and the
 damage are fetched again if you also add a line `GCN_GROUP=` with a new name to `.env` and run `docker compose up --detach`: the relay then starts from the oldest alert NASA still has, and skips the ones it

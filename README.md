@@ -70,7 +70,7 @@ which NASA still holds. Set `GCN_ONLY_NEW=yes` if you don't want them.
 **Webhooks.** Add a receiver on the page or from the command line:
 
 ```
-export BURST_TOKEN=...
+export BURST_TOKEN=...        # your own relay; on somebody else's, set BURST_KEY to an API key from its page
 echo '{"kinds":["burst"],"max_error_deg":5,"visible":{"lat":32.8,"lon":79.0,"min_alt_deg":30,"max_sun_deg":-12,"within_hours":6}}' > tonight.json
 burstctl sub add -name "my telescope" -url https://example.com/hook -filter tonight.json
 ```
@@ -133,6 +133,9 @@ internet, put a proxy in front, as the setup below does.
 backup every night, and updates that go back by themselves when the new version does not start. [docs/running.md](docs/running.md) goes through it
 step by step, including how to get a backup back.
 
+Other people can have receivers on your relay too. [`accounts`](accounts) is a second, smaller program in Java with Spring Boot: people sign in with GitHub, see
+only what is theirs, and can delete all of it. The relay never asks it anything, so alerts go out whether it runs or not.
+
 ## Limits
 
 - It does not read sky maps. Gravitational-wave alerts come with a map of probabilities and no single position, so filters about position
@@ -148,7 +151,8 @@ step by step, including how to get a backup back.
 export TEST_DATABASE_URL=postgres://...
 go test ./...
 pytest e2e
-cd deploy/terraform && terraform test
+(cd accounts && mvn verify)
+(cd deploy/terraform && terraform test)
 ```
 
 They stop the real program at eight named steps between Kafka and the receiver, kill it at random, and cut the database connection in
