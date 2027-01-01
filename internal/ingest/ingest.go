@@ -8,9 +8,13 @@ import (
 	"sync"
 	"time"
 
+	"go.opentelemetry.io/otel/attribute"
+	oteltrace "go.opentelemetry.io/otel/trace"
+
 	"github.com/abhinav343/burst-relay/gcn"
 	"github.com/abhinav343/burst-relay/internal/crash"
 	"github.com/abhinav343/burst-relay/internal/store"
+	"github.com/abhinav343/burst-relay/internal/trace"
 	"github.com/abhinav343/burst-relay/notice"
 )
 
@@ -285,8 +289,12 @@ func (g *Ingester) keep(ctx context.Context, r Reader, msgs []gcn.Message) bool 
 		if notice.IsHeartbeat(m.Topic) {
 			continue // listen has its own
 		}
+		mctx, span := trace.Tracer().Start(ctx, "gcn.receive", oteltrace.WithSpanKind(oteltrace.SpanKindConsumer), oteltrace.WithAttributes(
+			attribute.String("messaging.destination.name", m.Topic), attribute.Int("messaging.destination.partition.id", int(m.Partition)),
+			attribute.Int64("messaging.kafka.offset", m.Offset), attribute.String("gcn.published", m.Time.UTC().Format(time.RFC3339Nano))))
+		defer span.End() // when they are stored and Kafka knows
 		in = append(in, store.Incoming{Source: g.Source, Topic: m.Topic, Partition: m.Partition, Offset: m.Offset,
-			Published: m.Time, Raw: m.Value, Notice: notice.Parse(m.Topic, m.Value)})
+			Published: m.Time, Raw: m.Value, Notice: notice.Parse(m.Topic, m.Value), Trace: trace.Header(mctx)})
 	}
 	if len(in) > 0 {
 		crash.Point("after-read")

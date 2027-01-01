@@ -10,6 +10,9 @@
 | Topic rebuilt, offsets restart | same offsets with different content must be stored |
 | An alert is missing and nobody notices | take one out of the store; `compare` must name exactly that one, and must not say all is well when it could not look |
 | Comparing disturbs the relay | its group at Kafka must have the same members and the same place in every topic before and after |
+| Following alerts slows them down | the program that takes the traces is gone, or takes calls and never answers; sending may take at most 100 ms more |
+| A trace gives a receiver's address away | a receiver that says its own address in an error; no span may contain it |
+| A change of the tables holds everybody up | somebody reads the table, as the nightly backup does; the change must give up after 5 seconds |
 | Reader skips a number | many writers at once while a reader follows |
 | Retraction dropped by a filter | subscription with a position filter gets the retraction |
 | Update overtakes the first alert | receiver that fails the first alert several times |

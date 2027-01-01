@@ -24,7 +24,7 @@ func OpenToRead(ctx context.Context, url string) (*Store, error) {
 		pool.Close()
 		return nil, fmt.Errorf("open the database: %w", err)
 	}
-	return &Store{pool}, nil
+	return newStore(pool), nil
 }
 
 // Key tells one alert on NASA's stream from every other.

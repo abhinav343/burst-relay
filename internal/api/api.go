@@ -19,6 +19,9 @@ import (
 	"strings"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"github.com/prometheus/client_golang/prometheus/promhttp"
+
 	"github.com/abhinav343/burst-relay/internal/account"
 	"github.com/abhinav343/burst-relay/internal/deliver"
 	"github.com/abhinav343/burst-relay/internal/filter"
@@ -326,7 +329,7 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 		return err
 	}
 	l := s.Line()
-	live, beat := 0, -1.0
+	live, beat := 0.0, -1.0
 	if l.Line == ingest.Live {
 		live = 1
 	}
@@ -337,29 +340,40 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	if l.BehindSince != nil {
 		behind = now.Sub(*l.BehindSince).Seconds()
 	}
-	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
+	const gauge, counter = prometheus.GaugeValue, prometheus.CounterValue
+	reg := prometheus.NewRegistry()
+	reg.MustRegister(s.Store.Delay(), s.Deliver.FirstSend())
 	for _, m := range []struct {
-		name, kind, help string
-		v                any
+		name string
+		kind prometheus.ValueType
+		help string
+		v    float64
 	}{
-		{"burst_relay_line_live", "gauge", "1 while the heartbeat from GCN is arriving.", live},
-		{"burst_relay_heartbeat_age_seconds", "gauge", "Time since the last heartbeat, -1 before the first.", beat},
-		{"burst_relay_reconnects_total", "counter", "Connections given up because the heartbeat stopped, or because alerts were waiting and none came.", l.Restarts},
-		{"burst_relay_behind", "gauge", "Alerts GCN holds that no relay of the group has stored yet.", l.Behind},
-		{"burst_relay_behind_seconds", "gauge", "Time since that was last 0.", behind},
-		{"burst_relay_repeats_skipped_total", "counter", "Alerts Kafka sent again that were already stored.", l.Repeats},
-		{"burst_relay_notices", "gauge", "Alerts stored.", c.Notices},
-		{"burst_relay_notices_unreadable", "gauge", "Alerts stored with a parse error.", c.Unreadable},
-		{"burst_relay_deliveries_waiting", "gauge", "Webhook deliveries still to do.", c.Waiting},
-		{"burst_relay_deliveries_oldest_waiting_seconds", "gauge", "Age of the oldest delivery still to do.", c.OldestWaitS},
-		{"burst_relay_deliveries_done", "gauge", "Webhook deliveries that worked.", c.Done},
-		{"burst_relay_deliveries_dead", "gauge", "Webhook deliveries given up.", c.Dead},
-		{"burst_relay_webhook_failures_total", "counter", "Webhook calls that failed since the start.", s.Deliver.Failed.Load()},
+		{"burst_relay_line_live", gauge, "1 while the heartbeat from GCN is arriving.", live},
+		{"burst_relay_heartbeat_age_seconds", gauge, "Time since the last heartbeat, -1 before the first.", beat},
+		{"burst_relay_reconnects_total", counter, "Connections given up because the heartbeat stopped, or because alerts were waiting and none came.", float64(l.Restarts)},
+		{"burst_relay_behind", gauge, "Alerts GCN holds that no relay of the group has stored yet.", float64(l.Behind)},
+		{"burst_relay_behind_seconds", gauge, "Time since that was last 0.", behind},
+		{"burst_relay_repeats_skipped_total", counter, "Alerts Kafka sent again that were already stored.", float64(l.Repeats)},
+		{"burst_relay_notices", gauge, "Alerts stored.", float64(c.Notices)},
+		{"burst_relay_notices_unreadable", gauge, "Alerts stored with a parse error.", float64(c.Unreadable)},
+		{"burst_relay_deliveries_waiting", gauge, "Webhook deliveries still to do.", float64(c.Waiting)},
+		{"burst_relay_deliveries_oldest_waiting_seconds", gauge, "Age of the oldest delivery still to do.", float64(c.OldestWaitS)},
+		{"burst_relay_deliveries_done", gauge, "Webhook deliveries that worked.", float64(c.Done)},
+		{"burst_relay_deliveries_dead", gauge, "Webhook deliveries given up.", float64(c.Dead)},
+		{"burst_relay_webhook_failures_total", counter, "Webhook calls that failed since the start.", float64(s.Deliver.Failed.Load())},
 	} {
-		fmt.Fprintf(w, "# HELP %s %s\n# TYPE %s %s\n%s %v\n", m.name, m.help, m.name, m.kind, m.name, m.v)
+		reg.MustRegister(value{prometheus.MustNewConstMetric(prometheus.NewDesc(m.name, m.help, nil, nil), m.kind, m.v)})
 	}
+	promhttp.HandlerFor(reg, promhttp.HandlerOpts{}).ServeHTTP(w, r)
 	return nil
 }
+
+// value is a metric that somebody else counts.
+type value struct{ prometheus.Metric }
+
+func (v value) Describe(c chan<- *prometheus.Desc) { c <- v.Desc() }
+func (v value) Collect(c chan<- prometheus.Metric) { c <- v.Metric }
 
 func (s *Server) notices(w http.ResponseWriter, r *http.Request) error {
 	v := r.URL.Query()

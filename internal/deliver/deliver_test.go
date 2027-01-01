@@ -15,6 +15,8 @@ import (
 	"testing"
 	"time"
 
+	dto "github.com/prometheus/client_model/go"
+
 	"github.com/abhinav343/burst-relay/internal/filter"
 	"github.com/abhinav343/burst-relay/internal/pgtest"
 	"github.com/abhinav343/burst-relay/internal/store"
@@ -291,5 +293,24 @@ func TestPrivateAddressBehindAName(t *testing.T) {
 	d = &Deliverer{Log: quiet, AllowPrivate: true}
 	if status, _, err := d.Test(bg, store.Subscription{ID: "s", URL: "http://localhost" + port}); err != nil || status != 200 {
 		t.Fatalf("%d %v", status, err)
+	}
+}
+
+func TestFirstSendIsMeasuredOnce(t *testing.T) {
+	x := newReceiver(t, func(n int, _ Payload, w http.ResponseWriter) {
+		if n == 1 {
+			w.WriteHeader(500)
+		}
+	})
+	r := newRig(t, nil)
+	r.sub(x.URL)
+	r.alert("e:1", "initial")
+	r.until("the second try", func() bool { return r.d.Sent.Load() == 1 })
+	var m dto.Metric
+	if err := r.d.FirstSend().Write(&m); err != nil {
+		t.Fatal(err)
+	}
+	if h := m.GetHistogram(); h.GetSampleCount() != 1 || h.GetSampleSum() < 0 || h.GetSampleSum() > 10 {
+		t.Errorf("two tries of one alert: %v", h)
 	}
 }

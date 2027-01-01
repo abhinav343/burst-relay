@@ -15,8 +15,14 @@ import (
 	"sync/atomic"
 	"time"
 
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	"go.opentelemetry.io/otel/codes"
+	oteltrace "go.opentelemetry.io/otel/trace"
+
 	"github.com/abhinav343/burst-relay/internal/crash"
 	"github.com/abhinav343/burst-relay/internal/store"
+	"github.com/abhinav343/burst-relay/internal/trace"
 )
 
 // Waits are the pauses after each failed try. The last one repeats.
@@ -39,10 +45,11 @@ type Deliverer struct {
 
 	Sent, Failed atomic.Int64
 
-	once sync.Once
-	hc   *http.Client
-	mu   sync.Mutex
-	runs map[string]*run
+	once  sync.Once
+	hc    *http.Client
+	first prometheus.Histogram
+	mu    sync.Mutex
+	runs  map[string]*run
 }
 
 type run struct {
@@ -64,9 +71,13 @@ func (d *Deliverer) init() {
 			d.Waits = Waits
 		}
 		d.hc = newClient(d.AllowPrivate, d.Timeout)
+		d.first = trace.Seconds("burst_relay_first_send_seconds", "From storing an alert to the first try at a receiver.")
 		d.runs = map[string]*run{}
 	})
 }
+
+// FirstSend is how long alerts waited in the store for their first try.
+func (d *Deliverer) FirstSend() prometheus.Histogram { d.init(); return d.first }
 
 // Run keeps one sender per active subscription until the context ends. Calls
 // already under way are allowed to finish.
@@ -183,11 +194,22 @@ func (d *Deliverer) try(sub store.Subscription, j store.Job) {
 	ctx, cancel := context.WithTimeout(context.Background(), d.Timeout+10*time.Second)
 	defer cancel()
 	now := time.Now().UTC()
+	if j.Attempt == 1 {
+		d.first.Observe(max(0, now.Sub(j.Notice.ReceivedAt).Seconds()))
+	}
+	ctx, span := trace.Tracer().Start(trace.From(ctx, j.Notice.Trace), "deliver.send", oteltrace.WithSpanKind(oteltrace.SpanKindClient), oteltrace.WithAttributes(
+		attribute.Int64("burst.notice", j.Notice.Seq), attribute.String("burst.subscription", sub.ID), attribute.Int("burst.try", j.Attempt)))
+	defer span.End()
 	rep := post(ctx, d.hc, sub, WebhookID(sub.ID, j.Notice.Seq), Payload{
 		Type: "notice", Followed: j.Followed, Notice: j.Notice, RawPath: fmt.Sprintf("/v1/notices/%d/raw", j.Notice.Seq)}, now)
 	crash.Point("after-webhook")
 	now = time.Now().UTC()
 	res := d.decide(j, rep, now)
+	span.SetAttributes(attribute.Int("http.response.status_code", rep.status), attribute.String("burst.state", res.State))
+	if rep.err != nil {
+		// Not the error itself: it quotes the receiver, which may say its address.
+		span.SetStatus(codes.Error, "the call failed")
+	}
 	if rep.status == http.StatusGone {
 		if err := d.Store.Pause(ctx, sub.ID, "the receiver answered 410 Gone"); err != nil {
 			d.Log.Error("pause subscription", "error", err)

@@ -32,6 +32,7 @@ import (
 	"github.com/abhinav343/burst-relay/internal/ingest"
 	"github.com/abhinav343/burst-relay/internal/rpc"
 	"github.com/abhinav343/burst-relay/internal/store"
+	"github.com/abhinav343/burst-relay/internal/trace"
 	"github.com/abhinav343/burst-relay/internal/watch"
 	"github.com/abhinav343/burst-relay/internal/web"
 	"github.com/abhinav343/burst-relay/notice"
@@ -154,6 +155,15 @@ func check(ctx context.Context, cfg config.Config) error {
 }
 
 func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
+	if stop, err := trace.Start(ctx, version(), log); err != nil {
+		log.Warn("no traces", "error", err) // no reason to keep alerts waiting
+	} else {
+		defer func() {
+			sctx, cancel := context.WithTimeout(context.Background(), time.Second)
+			defer cancel()
+			stop(sctx)
+		}()
+	}
 	octx, cancel := context.WithTimeout(ctx, 30*time.Second)
 	db, err := store.Open(octx, cfg.DatabaseURL)
 	cancel()

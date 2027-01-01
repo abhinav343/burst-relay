@@ -583,3 +583,37 @@ func TestOpenStreamsPerAddress(t *testing.T) {
 		t.Error("another address:", code)
 	}
 }
+
+func TestMetricsKeepTheirNames(t *testing.T) {
+	r := newRig(t)
+	now := time.Now().UTC()
+	r.add("e:1", "x") // without a time from NASA there is nothing to measure
+	for i, old := range []time.Duration{3 * time.Second, 40 * time.Second} {
+		if _, err := r.s.Store.Save(context.Background(), []store.Incoming{{Topic: "t", Offset: int64(100 + i), Raw: []byte("y"), Published: now.Add(-old),
+			Notice: notice.Notice{EventKey: "e:2"}}}, now); err != nil {
+			t.Fatal(err)
+		}
+	}
+	code, m, h := r.call("GET", "/metrics", "", "")
+	text, _ := m["text"].(string)
+	if code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/plain; version=0.0.4") {
+		t.Errorf("%d, %q", code, h.Get("Content-Type"))
+	}
+	for _, x := range []string{"line_live gauge", "heartbeat_age_seconds gauge", "reconnects_total counter", "behind gauge", "behind_seconds gauge",
+		"repeats_skipped_total counter", "notices gauge", "notices_unreadable gauge", "deliveries_waiting gauge", "deliveries_oldest_waiting_seconds gauge",
+		"deliveries_done gauge", "deliveries_dead gauge", "webhook_failures_total counter", "store_seconds histogram", "first_send_seconds histogram"} {
+		name, _, _ := strings.Cut(x, " ")
+		if !strings.Contains(text, "# TYPE burst_relay_"+x+"\n") || !strings.Contains(text, "\nburst_relay_"+name) {
+			t.Errorf("%s is not there", x)
+		}
+	}
+	for _, line := range []string{"burst_relay_notices 3", `burst_relay_store_seconds_bucket{le="2"} 0`, `burst_relay_store_seconds_bucket{le="5"} 1`,
+		`burst_relay_store_seconds_bucket{le="30"} 1`, `burst_relay_store_seconds_bucket{le="60"} 2`, "burst_relay_store_seconds_count 2", "burst_relay_first_send_seconds_count 0"} {
+		if !strings.Contains(text, "\n"+line+"\n") {
+			t.Errorf("no line %q", line)
+		}
+	}
+	if t.Failed() {
+		t.Log(text)
+	}
+}

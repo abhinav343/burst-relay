@@ -56,6 +56,8 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 **Two relays can share the work.** They use the same Kafka group and the same database, and Kafka gives each topic to one of them. The heartbeat is the exception: its topic has one partition, so in the group only one relay would hear it and the other would think the line was down. Each relay reads the heartbeat by itself, outside the group.
 
+**One alert can be followed.** Set `OTEL_EXPORTER_OTLP_ENDPOINT` to the address of a program that takes OpenTelemetry traces over HTTP, such as Jaeger, and each alert becomes one trace: when it came in, when it was stored and how many receivers want it, and each try to send it. The beginning of the trace is stored with the alert, because sending can happen much later and by another relay. Receivers appear by their id and never by their address. Nobody waits for traces. If that program is down or never answers, traces get lost and alerts go out as before. `/metrics` also shows how long alerts take from NASA into the store, and from there to the first try.
+
 **Test alerts are off by default.** Subscriptions only get them if they ask.
 
 **Webhook addresses are not trusted.** The relay refuses to call private network addresses, checked after the name is looked up, and does not follow redirects. Payloads are signed as described at standardwebhooks.com.
@@ -113,6 +115,7 @@ Missions, kinds (burst, gravitational wave, neutrino, X-ray, radio, optical, cir
 | `internal/deliver` | store to webhooks |
 | `internal/api`, `internal/rpc` | HTTP and gRPC |
 | `internal/sim` | a stand-in for NASA's broker and sign-in page |
+| `internal/trace` | follows one alert through all of this, and measures how long it takes |
 | `internal/account`, `internal/limit` | checks passes, counts requests |
 | `accounts` | sign-in with GitHub, passes and API keys, in Java with Spring Boot |
 | `cmd/burst-relay` | the service |
