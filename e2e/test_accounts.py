@@ -99,7 +99,8 @@ def test_from_signing_in_to_deleting_the_account(two, receiver, programs):
     ann.wait.until(lambda d: text(d, ".secret code").startswith("brk_"))
     key = text(ann, ".secret code")
     click(ann, button(ann, "I have it"))
-    assert "laptop" in text(ann, "#keys") and key not in one(ann, "body").text
+    ann.wait.until(lambda d: "laptop" in text(d, "#keys"))  # the list comes a moment after the key
+    assert key not in one(ann, "body").text
     got = burstctl(programs, key, "sub", "list")
     assert [s["name"] for s in json.loads(got.stdout)["subscriptions"]] == ["dome"], got.stderr
 
