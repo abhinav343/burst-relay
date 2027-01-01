@@ -9,6 +9,8 @@ import (
 	"os"
 	"strings"
 	"time"
+
+	"github.com/abhinav343/burst-relay/internal/account"
 )
 
 // Config is everything the service can be told.
@@ -18,6 +20,7 @@ type Config struct {
 	GRPCAddr     string
 	Token        string
 	AllowPrivate bool
+	Accounts     *account.Keys // nil means that people cannot have accounts
 
 	ClientID, ClientSecret string
 	Domain, Group          string
@@ -91,14 +94,18 @@ func FromEnv() (Config, error) {
 		errs = append(errs, fmt.Errorf("%s must be yes or no", name))
 		return false
 	}
+	keys, err := account.ParseKeys(env("BURST_ACCOUNT_KEYS", ""))
+	if err != nil {
+		errs = append(errs, fmt.Errorf("BURST_ACCOUNT_KEYS: %w", err))
+	}
 	c := Config{
+		Accounts:    keys,
 		DatabaseURL: env("DATABASE_URL", ""), HTTPAddr: env("BURST_HTTP", "127.0.0.1:8088"), GRPCAddr: env("BURST_GRPC", "127.0.0.1:9088"),
 		Token: env("BURST_TOKEN", ""), AllowPrivate: yes("BURST_ALLOW_PRIVATE_WEBHOOKS"),
 		ClientID: env("GCN_CLIENT_ID", ""), ClientSecret: env("GCN_CLIENT_SECRET", ""), Domain: env("GCN_DOMAIN", "gcn.nasa.gov"),
 		Group: env("GCN_GROUP", "burst-relay"), Topics: list("GCN_TOPICS"), Brokers: list("GCN_BROKERS"), TokenURL: env("GCN_TOKEN_URL", ""),
 		Insecure: yes("GCN_INSECURE"), OnlyNew: yes("GCN_ONLY_NEW"),
 	}
-	var err error
 	if c.SilentAfter, err = time.ParseDuration(env("BURST_SILENT_AFTER", "30s")); err != nil || c.SilentAfter < 3*time.Second {
 		errs = append(errs, errors.New("BURST_SILENT_AFTER must be a time of at least 3s, such as 30s"))
 	}
