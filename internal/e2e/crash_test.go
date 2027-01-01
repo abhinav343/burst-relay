@@ -2,13 +2,16 @@ package e2e
 
 import (
 	"context"
+	"fmt"
 	"math/rand/v2"
 	"net"
 	"net/url"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -320,4 +323,62 @@ func TestSameNameWaitsForTheOldOne(t *testing.T) {
 		t.Error("it ended as if all were well")
 	}
 	x.whole(0)
+}
+
+// Where the traces go is somebody else's program. Whether it is gone or takes
+// calls and never answers, alerts must go out as before.
+func TestAlertsGoOutWithoutJaeger(t *testing.T) {
+	t.Parallel()
+	hang, err := net.Listen("tcp", "127.0.0.1:0")
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer hang.Close()
+	var tried atomic.Int64
+	go func() {
+		for {
+			c, err := hang.Accept()
+			if err != nil {
+				return
+			}
+			defer c.Close()
+			tried.Add(1)
+		}
+	}()
+	took := map[string]time.Duration{}
+	for _, x := range []struct{ name, endpoint string }{{"off", ""}, {"refuses", fmt.Sprintf("http://127.0.0.1:%d", FreePort())}, {"hangs", "http://" + hang.Addr().String()}} {
+		y := newSystem(t, pgtest.URL(t))
+		y.start("OTEL_EXPORTER_OTLP_ENDPOINT=" + x.endpoint)
+		y.up()
+		if err := y.relay.Subscribe(y.recv.URL, `{}`); err != nil {
+			t.Fatal(err)
+		}
+		var all []time.Duration
+		for range 20 {
+			began := time.Now()
+			y.send(1)
+			y.until("the alert", 20*time.Second, func() bool { return y.recv.Tally().Events == y.sent })
+			all = append(all, time.Since(began))
+		}
+		slices.Sort(all)
+		took[x.name] = all[len(all)/2]
+		y.whole(0)
+		began := time.Now()
+		y.relay.cmd.Process.Signal(os.Interrupt)
+		y.until("the end", 15*time.Second, func() bool { return !y.relay.Running() })
+		t.Logf("%s: median %v, stopped in %v", x.name, took[x.name].Round(time.Millisecond), time.Since(began).Round(time.Millisecond))
+		if more := took[x.name] - took["off"]; more > 100*time.Millisecond {
+			t.Errorf("%s: sending takes %v more", x.name, more)
+		}
+		if d := time.Since(began); d > 5*time.Second { // it gets 15 before it is killed
+			t.Errorf("%s: stopping took %v", x.name, d)
+		}
+		b, _ := os.ReadFile(y.relay.Log)
+		if n := strings.Count(string(b), "traces get lost"); n > 1 {
+			t.Errorf("%s: %d lines about it:\n%s", x.name, n, b)
+		}
+	}
+	if tried.Load() == 0 {
+		t.Error("the relay never tried to send a trace, so this shows nothing")
+	}
 }

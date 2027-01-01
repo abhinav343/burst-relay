@@ -90,3 +90,64 @@ func TestOlderVersionStillStarts(t *testing.T) {
 	}
 	s.Close()
 }
+
+// The version before knows nothing of the newest column, and a release may have
+// both running on the same tables.
+func TestOldVersionRunsOnNewTables(t *testing.T) {
+	ctx, s := context.Background(), open(t)
+	if v := tableVersion(t, s); v != 3 {
+		t.Fatalf("table version %d; does this test suit it?", v)
+	}
+	var seq int64
+	if err := s.pool.QueryRow(ctx, `
+		INSERT INTO notices (source, topic, partition, kafka_offset, sha256, raw, received_at, published_at,
+			format, mission, instrument, kind, event_key, event_name, alert_type, is_test, not_a_burst, title,
+			trigger_time, alert_time, ra, dec, error_deg, containment, far_hz, has_skymap, skymap_url, parse_error)
+		VALUES ('sim', 't', 0, 7, '\x01', '\x02', now(), now(), 'json', 'Fermi', '', 'burst', 'k', 'k', 'initial', false, false, 'kept',
+			now(), now(), 1, 2, 3, 0.9, 1, false, '', '')
+		ON CONFLICT DO NOTHING RETURNING seq`).Scan(&seq); err != nil {
+		t.Fatal(err)
+	}
+	if n, err := s.Notice(ctx, seq); err != nil || n.Title != "kept" || n.Trace != "" {
+		t.Fatalf("%+v, %v", n, err)
+	}
+}
+
+// A change of the table has to wait for whoever reads it, such as the nightly
+// backup, and everybody else then waits behind the change. Better to give up.
+func TestTableChangeDoesNotHoldEverybodyUp(t *testing.T) {
+	t.Parallel()
+	ctx, url := context.Background(), pgtest.URL(t)
+	s, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer s.Close()
+	if _, err := s.pool.Exec(ctx, `ALTER TABLE notices DROP COLUMN traceparent; DELETE FROM goose_db_version WHERE version_id = 3`); err != nil {
+		t.Fatal(err)
+	}
+	backup, err := s.pool.Begin(ctx)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer backup.Rollback(ctx)
+	if _, err := backup.Exec(ctx, `SELECT count(*) FROM notices`); err != nil {
+		t.Fatal(err)
+	}
+	began := time.Now()
+	octx, cancel := context.WithTimeout(ctx, 20*time.Second)
+	defer cancel()
+	if x, err := Open(octx, url); err == nil {
+		x.Close()
+		t.Error("it changed a table that somebody was reading")
+	}
+	if took := time.Since(began); took > 10*time.Second {
+		t.Errorf("it stood in the way for %v", took)
+	}
+	backup.Rollback(ctx)
+	x, err := Open(ctx, url)
+	if err != nil {
+		t.Fatal("and later:", err)
+	}
+	x.Close()
+}

@@ -12,8 +12,12 @@ import (
 	"github.com/jackc/pgx/v5"
 	"github.com/jackc/pgx/v5/pgconn"
 	"github.com/jackc/pgx/v5/pgxpool"
+	"github.com/prometheus/client_golang/prometheus"
+	"go.opentelemetry.io/otel/attribute"
+	oteltrace "go.opentelemetry.io/otel/trace"
 
 	"github.com/abhinav343/burst-relay/internal/crash"
+	"github.com/abhinav343/burst-relay/internal/trace"
 	"github.com/abhinav343/burst-relay/notice"
 )
 
@@ -31,7 +35,17 @@ const (
 var ErrNotFound = errors.New("not found")
 
 // Store is safe for use by many goroutines and by many relays at once.
-type Store struct{ pool *pgxpool.Pool }
+type Store struct {
+	pool  *pgxpool.Pool
+	delay prometheus.Histogram
+}
+
+func newStore(pool *pgxpool.Pool) *Store {
+	return &Store{pool, trace.Seconds("burst_relay_store_seconds", "From the time NASA put on an alert until it was stored.")}
+}
+
+// Delay is how long alerts took from NASA into the store.
+func (s *Store) Delay() prometheus.Histogram { return s.delay }
 
 // Open connects and brings the tables up to date.
 func Open(ctx context.Context, url string) (*Store, error) {
@@ -39,7 +53,7 @@ func Open(ctx context.Context, url string) (*Store, error) {
 	if err != nil {
 		return nil, err
 	}
-	s := &Store{pool}
+	s := newStore(pool)
 	if err := migrate(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("set up the database: %w", err)
@@ -62,6 +76,7 @@ type Incoming struct {
 	Published time.Time
 	Raw       []byte
 	Notice    notice.Notice
+	Trace     string // where its trace begins; see trace.Header
 }
 
 // Save stores alerts and queues their deliveries, all or nothing. Alerts it
@@ -99,7 +114,9 @@ func isDataError(err error) bool {
 }
 
 func (s *Store) save(ctx context.Context, in []Incoming, now time.Time) (int, error) {
+	began := time.Now()
 	fresh := 0
+	done := make([]saved, len(in))
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		// One writer at a time. Without this, number 8 could become visible
 		// before number 7, and a reader that had moved on to 8 would miss 7.
@@ -110,19 +127,25 @@ func (s *Store) save(ctx context.Context, in []Incoming, now time.Time) (int, er
 		if err != nil {
 			return err
 		}
-		for _, x := range in {
+		for i, x := range in {
 			seq, err := insertNotice(ctx, tx, x, now)
 			if errors.Is(err, pgx.ErrNoRows) {
+				done[i].repeat = true
 				continue // already here
 			}
 			if err != nil {
 				return err
 			}
 			fresh++
+			done[i].seq = seq
 			crash.Point("after-insert")
 			for _, sub := range subs {
-				if err := queue(ctx, tx, sub, seq, &x.Notice, now); err != nil {
+				wanted, err := queue(ctx, tx, sub, seq, &x.Notice, now)
+				if err != nil {
 					return err
+				}
+				if wanted {
+					done[i].receivers++
 				}
 			}
 		}
@@ -138,7 +161,31 @@ func (s *Store) save(ctx context.Context, in []Incoming, now time.Time) (int, er
 		return 0, err
 	}
 	crash.Point("after-commit")
+	s.measure(ctx, in, done, began)
 	return fresh, nil
+}
+
+// saved is what became of one alert.
+type saved struct {
+	seq       int64
+	receivers int // how many want it
+	repeat    bool
+}
+
+// measure notes how long storing took, once it has worked.
+func (s *Store) measure(ctx context.Context, in []Incoming, done []saved, began time.Time) {
+	end := time.Now()
+	for i, x := range in {
+		if !done[i].repeat && !x.Published.IsZero() {
+			s.delay.Observe(max(0, end.Sub(x.Published).Seconds()))
+		}
+		if x.Trace == "" {
+			continue
+		}
+		_, span := trace.Tracer().Start(trace.From(ctx, x.Trace), "store.save", oteltrace.WithTimestamp(began), oteltrace.WithAttributes(
+			attribute.Int64("burst.notice", done[i].seq), attribute.Int("burst.receivers", done[i].receivers), attribute.Bool("burst.repeat", done[i].repeat)))
+		span.End(oteltrace.WithTimestamp(end))
+	}
 }
 
 func insertNotice(ctx context.Context, tx pgx.Tx, x Incoming, now time.Time) (seq int64, err error) {
@@ -155,34 +202,34 @@ func insertNotice(ctx context.Context, tx pgx.Tx, x Incoming, now time.Time) (se
 	err = tx.QueryRow(ctx, `
 		INSERT INTO notices (source, topic, partition, kafka_offset, sha256, raw, received_at, published_at,
 			format, mission, instrument, kind, event_key, event_name, alert_type, is_test, not_a_burst, title,
-			trigger_time, alert_time, ra, dec, error_deg, containment, far_hz, has_skymap, skymap_url, parse_error)
-		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28)
+			trigger_time, alert_time, ra, dec, error_deg, containment, far_hz, has_skymap, skymap_url, parse_error, traceparent)
+		VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10,$11,$12,$13,$14,$15,$16,$17,$18,$19,$20,$21,$22,$23,$24,$25,$26,$27,$28,$29)
 		ON CONFLICT DO NOTHING RETURNING seq`,
 		x.Source, x.Topic, x.Partition, x.Offset, sum[:], raw, now, published,
 		n.Format, n.Mission, n.Instrument, n.Kind, n.EventKey, n.EventName, n.AlertType, n.Test, n.NotABurst, n.Title,
-		n.TriggerTime, n.AlertTime, n.RA, n.Dec, n.ErrorDeg, n.Containment, n.FAR, n.HasSkymap, n.SkymapURL, n.ParseError,
+		n.TriggerTime, n.AlertTime, n.RA, n.Dec, n.ErrorDeg, n.Containment, n.FAR, n.HasSkymap, n.SkymapURL, n.ParseError, x.Trace,
 	).Scan(&seq)
 	return seq, err
 }
 
 // queue adds a delivery if the subscription wants the alert, or was already
-// sent something about the same event.
-func queue(ctx context.Context, tx pgx.Tx, sub Subscription, seq int64, n *notice.Notice, now time.Time) error {
+// sent something about the same event, and reports whether it did.
+func queue(ctx context.Context, tx pgx.Tx, sub Subscription, seq int64, n *notice.Notice, now time.Time) (bool, error) {
 	followed := false
 	if ok, _ := sub.Filter.Match(n, now); !ok {
 		if n.EventKey == "" {
-			return nil
+			return false, nil
 		}
 		err := tx.QueryRow(ctx, `SELECT EXISTS (SELECT 1 FROM deliveries WHERE subscription_id = $1 AND event_key = $2)`,
 			sub.ID, n.EventKey).Scan(&followed)
 		if err != nil || !followed {
-			return err
+			return false, err
 		}
 	}
 	_, err := tx.Exec(ctx, `
 		INSERT INTO deliveries (subscription_id, notice_seq, event_key, followed, next_at, created_at, give_up_at)
 		VALUES ($1, $2, $3, $4, $5, $5, $6)`, sub.ID, seq, n.EventKey, followed, now, now.Add(GiveUpAfter))
-	return err
+	return err == nil, err
 }
 
 // Stored is an alert with what the relay added to it.
@@ -194,18 +241,19 @@ type Stored struct {
 	ReceivedAt  time.Time  `json:"received_at"`
 	PublishedAt *time.Time `json:"published_at,omitempty"`
 	Size        int        `json:"size"`
+	Trace       string     `json:"-"` // see Incoming
 	notice.Notice
 }
 
 const noticeCols = `seq, source, topic, partition, kafka_offset, received_at, published_at, octet_length(raw),
 	format, mission, instrument, kind, event_key, event_name, alert_type, is_test, not_a_burst, title,
-	trigger_time, alert_time, ra, dec, error_deg, containment, far_hz, has_skymap, skymap_url, parse_error`
+	trigger_time, alert_time, ra, dec, error_deg, containment, far_hz, has_skymap, skymap_url, parse_error, traceparent`
 
 func scanNotice(row pgx.CollectableRow) (Stored, error) {
 	var x Stored
 	err := row.Scan(&x.Seq, &x.Source, &x.Topic, &x.Partition, &x.Offset, &x.ReceivedAt, &x.PublishedAt, &x.Size,
 		&x.Format, &x.Mission, &x.Instrument, &x.Kind, &x.EventKey, &x.EventName, &x.AlertType, &x.Test, &x.NotABurst, &x.Title,
-		&x.TriggerTime, &x.AlertTime, &x.RA, &x.Dec, &x.ErrorDeg, &x.Containment, &x.FAR, &x.HasSkymap, &x.SkymapURL, &x.ParseError)
+		&x.TriggerTime, &x.AlertTime, &x.RA, &x.Dec, &x.ErrorDeg, &x.Containment, &x.FAR, &x.HasSkymap, &x.SkymapURL, &x.ParseError, &x.Trace)
 	x.ReceivedAt = x.ReceivedAt.UTC()
 	for _, t := range []**time.Time{&x.PublishedAt, &x.TriggerTime, &x.AlertTime} {
 		if *t != nil {
