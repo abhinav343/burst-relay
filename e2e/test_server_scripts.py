@@ -105,6 +105,8 @@ class Backup(unittest.TestCase):
         (self.dir / ".env").write_text(f"TAG=x\nBACKUP_URL={self.azure.url}/backups\n")
         place = f"PGHOST={u.hostname} PGPORT={u.port or 5432}"
         pg = f"env {place}" if PG == "env" else re.sub(r"(--network host)", rf"\1 -e PGHOST={u.hostname} -e PGPORT={u.port or 5432}", PG)
+        if pg.startswith("docker "):  # the real one, not the one in bin above
+            pg = shutil.which("docker") + pg.removeprefix("docker")
         self.role = self.db + "_user"  # users belong to the whole server, so each test has its own
         self.env = {**os.environ, "PG": pg, "DB": self.db, "DB_USER": u.username, "IDENTITY_URL": self.azure.url + "/token", "RETRY": "0",
                     "ACCOUNTS_DB_USER": self.role, "LOGDIR": str(self.dir), "PATH": f"{self.dir}/bin:{os.environ['PATH']}"}
