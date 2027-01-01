@@ -103,7 +103,7 @@ err = c.Commit(ctx, msgs)                       // after you have dealt with the
 - **Never drop what can't be read.** A broken alert is stored with the reason and does not block the next one.
 - **Corrections always follow.** If you were sent an alert, you are sent its updates and its retraction, even if your filter would not match them.
 - **In order for each event.** An update never overtakes the first alert, and one event never waits for another.
-- **Silence is not calm.** GCN sends a heartbeat every second. When it stops, the relay says so, on its page and on `/readyz` and `/metrics`.
+- **Silence is not calm.** GCN sends a heartbeat every second. When it stops, the relay says so, on its page and on `/readyz` and `/metrics`. It also says how many alerts it has not taken yet.
 - **Retries for 24 hours,** with growing pauses. After that the delivery is marked as given up, and you can send it again by hand. Five
   answers that say the alert itself is bad (such as 400) also end it. `410 Gone` pauses the receiver.
 - **No calls into private networks,** also when a public name points to one, unless you set `BURST_ALLOW_PRIVATE_WEBHOOKS=yes`.

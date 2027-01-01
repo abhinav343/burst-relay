@@ -296,3 +296,28 @@ func TestDatabaseGoesAwayAndComesBack(t *testing.T) {
 		t.Error("panic in the log")
 	}
 }
+
+// Kubernetes starts a relay again under its old name. If the old one were still
+// sending, taking back its deliveries would send them twice.
+func TestSameNameWaitsForTheOldOne(t *testing.T) {
+	t.Parallel()
+	x := newSystem(t, pgtest.URL(t))
+	x.recv.Delay = 3 * time.Second
+	x.start()
+	x.up()
+	if err := x.relay.Subscribe(x.recv.URL, `{}`); err != nil {
+		t.Fatal(err)
+	}
+	x.send(1)
+	x.until("the call to begin", 20*time.Second, func() bool { return x.recv.Tally().Calls == 1 })
+	second := &Proc{Path: x.relay.Path, Args: x.relay.Args, Env: x.relay.Env, Log: filepath.Join(t.TempDir(), "second")}
+	if err := second.Start(); err != nil {
+		t.Fatal(err)
+	}
+	defer second.Kill()
+	x.until("the second one to give up", 2*time.Second, func() bool { return !second.Running() })
+	if second.ExitCode() == 0 {
+		t.Error("it ended as if all were well")
+	}
+	x.whole(0)
+}

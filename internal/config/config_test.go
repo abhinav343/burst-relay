@@ -49,4 +49,8 @@ func TestFromEnvSaysEverythingThatIsWrong(t *testing.T) {
 	if c, err := FromEnv(); err != nil || len(c.Topics) != 2 || c.Topics[1] != "b" || c.Accounts != nil {
 		t.Fatal(c, err)
 	}
+	t.Setenv("GCN_TOPICS", "gcn.heartbeat")
+	if _, err := FromEnv(); err == nil || !strings.Contains(err.Error(), "GCN_TOPICS") {
+		t.Error("only the heartbeat:", err)
+	}
 }

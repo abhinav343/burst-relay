@@ -333,6 +333,10 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	if l.LastHeartbeat != nil {
 		beat = now.Sub(*l.LastHeartbeat).Seconds()
 	}
+	behind := 0.0
+	if l.BehindSince != nil {
+		behind = now.Sub(*l.BehindSince).Seconds()
+	}
 	w.Header().Set("Content-Type", "text/plain; version=0.0.4")
 	for _, m := range []struct {
 		name, kind, help string
@@ -340,7 +344,9 @@ func (s *Server) metrics(w http.ResponseWriter, r *http.Request) error {
 	}{
 		{"burst_relay_line_live", "gauge", "1 while the heartbeat from GCN is arriving.", live},
 		{"burst_relay_heartbeat_age_seconds", "gauge", "Time since the last heartbeat, -1 before the first.", beat},
-		{"burst_relay_reconnects_total", "counter", "Connections given up because the heartbeat stopped.", l.Restarts},
+		{"burst_relay_reconnects_total", "counter", "Connections given up because the heartbeat stopped, or because alerts were waiting and none came.", l.Restarts},
+		{"burst_relay_behind", "gauge", "Alerts GCN holds that no relay of the group has stored yet.", l.Behind},
+		{"burst_relay_behind_seconds", "gauge", "Time since that was last 0.", behind},
 		{"burst_relay_repeats_skipped_total", "counter", "Alerts Kafka sent again that were already stored.", l.Repeats},
 		{"burst_relay_notices", "gauge", "Alerts stored.", c.Notices},
 		{"burst_relay_notices_unreadable", "gauge", "Alerts stored with a parse error.", c.Unreadable},

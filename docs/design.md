@@ -52,6 +52,10 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 **Silence has two meanings.** No alerts could mean a quiet sky or a broken connection. NASA sends a heartbeat about once a second, so the relay watches that, and says `silent` when it stops. NASA keeps a month of old heartbeats, and the relay skips them, because they say nothing about the line now. After a minute of silence it opens a new connection, and then waits longer each time, up to five minutes, because every new connection asks NASA for a token.
 
+**Live is not the same as up to date.** On 1 January 2027 the relay read nothing for about ten minutes on a slow line while the heartbeat came in on time, so the page said `live`. The relay now also asks NASA every 30 seconds how many alerts its group has not taken yet. `/v1/status` and `/metrics` give that number, and since when it has not been 0. If alerts wait for five minutes and none come in, the relay opens a new connection.
+
+**Two relays can share the work.** They use the same Kafka group and the same database, and Kafka gives each topic to one of them. The heartbeat is the exception: its topic has one partition, so in the group only one relay would hear it and the other would think the line was down. Each relay reads the heartbeat by itself, outside the group.
+
 **Test alerts are off by default.** Subscriptions only get them if they ask.
 
 **Webhook addresses are not trusted.** The relay refuses to call private network addresses, checked after the name is looked up, and does not follow redirects. Payloads are signed as described at standardwebhooks.com.
