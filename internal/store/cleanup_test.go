@@ -129,6 +129,30 @@ func TestOldMapsOfTestAlertsGo(t *testing.T) {
 	}
 }
 
+// The version before keeps them in the first table, and may still be running.
+func TestOldMapsGoFromWhereverTheyAre(t *testing.T) {
+	s := open(t)
+	now := time.Now()
+	must[int](t)(s.Save(ctx, []Incoming{withMap(1, true), withMap(2, true)}, now.Add(-KeepTestMaps-time.Hour)))
+	asBefore(t, s)
+	cctx, stop := context.WithCancel(ctx)
+	over := make(chan struct{})
+	go func() { defer close(over); s.KeepClean(cctx, time.Hour, slog.New(slog.DiscardHandler)) }()
+	defer func() { stop(); <-over }()
+	must[int](t)(s.Save(ctx, []Incoming{withMap(3, true)}, now))
+	for end := now.Add(10 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		_, _, err1 := s.Raw(ctx, 1)
+		_, _, err2 := s.Raw(ctx, 2)
+		if errors.Is(err1, ErrNotKept) && errors.Is(err2, ErrNotKept) {
+			break
+		}
+		if time.Now().After(end) {
+			t.Fatalf("the old maps are still there: %v, %v", err1, err2)
+		}
+	}
+	whole(t, s, 3)
+}
+
 func TestAnAlertThatCameEmptyIsNotCalledRemoved(t *testing.T) {
 	s := open(t)
 	x := msg(1, "", "initial", nil)
