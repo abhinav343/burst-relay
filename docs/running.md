@@ -44,8 +44,8 @@ the price before you do.
 
 1. On GitHub, under Settings, Developer settings, OAuth Apps, register an app. The homepage is `https://ADDRESS` and the callback is
    `https://ADDRESS/login/oauth2/code/github`.
-2. On GitHub, look at the package `burst-relay-accounts` under your profile, Packages. A new package starts out private, and the server could not fetch
-   it: make it public under Package settings. This is needed once.
+2. On GitHub, look at the package `burst-relay-accounts` under your profile, Packages. If it says Private, the server cannot fetch it: make it public
+   under Package settings. This is needed once at most.
 3. On the server, in `/opt/burst-relay`, put the app's client ID and secret into `.env`, and set `COMPOSE_PROFILES=accounts`.
 4. Run these. The first makes the keys and a password, and shows none of them. The second gives accounts its own corner of the database.
 
