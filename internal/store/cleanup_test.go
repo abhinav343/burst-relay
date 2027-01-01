@@ -1,7 +1,9 @@
 package store
 
 import (
+	"bytes"
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"testing"
@@ -90,6 +92,53 @@ func TestCleanUpInManySteps(t *testing.T) {
 	}
 }
 
+// withMap is an alert of a gravitational-wave detector: a megabyte, nearly all
+// of it a sky map.
+func withMap(offset int64, test bool) Incoming {
+	x := msg(offset, "lvk:1", "initial", nil)
+	x.Raw = append(x.Raw, bytes.Repeat([]byte("U0lN"), 250_000)...)
+	x.Notice.Test, x.Notice.HasSkymap = test, true
+	return x
+}
+
+func TestOldMapsOfTestAlertsGo(t *testing.T) {
+	s := open(t)
+	small := msg(3, "lvk:1", "initial", nil) // only a link to its map
+	small.Notice.Test, small.Notice.HasSkymap = true, true
+	old := []Incoming{withMap(1, true), withMap(2, false), small}
+	must[int](t)(s.Save(ctx, old, t0))
+	week := t0.Add(KeepTestMaps)
+	must[int](t)(s.Save(ctx, []Incoming{withMap(4, true)}, week))
+	if n := must[int64](t)(s.DropTestMaps(ctx, week)); n != 1 {
+		t.Errorf("removed %d maps, want 1", n)
+	}
+	for seq, want := range map[int64]error{1: ErrNotKept, 2: nil, 3: nil, 4: nil} {
+		if b, _, err := s.Raw(ctx, seq); !errors.Is(err, want) || err == nil && len(b) == 0 {
+			t.Errorf("alert %d: %d bytes, error %v, want %v", seq, len(b), err, want)
+		}
+	}
+	if x := must[Stored](t)(s.Notice(ctx, 1)); x.Title == "" || !x.HasSkymap || x.Size != 0 {
+		t.Errorf("the alert itself should stay: %+v", x)
+	}
+	// NASA may send it again, and it must not count as a new one.
+	if n := must[int](t)(s.Save(ctx, old[:1], week)); n != 0 {
+		t.Error("stored an alert twice")
+	}
+	if n := must[int64](t)(s.DropTestMaps(ctx, week)); n != 0 {
+		t.Errorf("removed %d maps again", n)
+	}
+}
+
+func TestAnAlertThatCameEmptyIsNotCalledRemoved(t *testing.T) {
+	s := open(t)
+	x := msg(1, "", "initial", nil)
+	x.Raw = nil
+	must[int](t)(s.Save(ctx, []Incoming{x}, t0))
+	if b, _, err := s.Raw(ctx, 1); err != nil || len(b) != 0 {
+		t.Errorf("%q, %v", b, err)
+	}
+}
+
 func TestKeepCleanRunsByItself(t *testing.T) {
 	s := open(t)
 	sub := must[Subscription](t)(s.AddSubscription(ctx, op, "a", "http://x", filter.Filter{}, t0))
@@ -104,6 +153,16 @@ func TestKeepCleanRunsByItself(t *testing.T) {
 			if time.Now().After(end) {
 				t.Fatalf("delivery %d was not removed", i+1)
 			}
+		}
+	}
+	must[int](t)(s.Save(ctx, []Incoming{withMap(9, true)}, time.Now().Add(-KeepTestMaps-time.Hour)))
+	seq := must[int64](t)(s.LastSeq(ctx))
+	for end := time.Now().Add(5 * time.Second); ; time.Sleep(10 * time.Millisecond) {
+		if _, _, err := s.Raw(ctx, seq); errors.Is(err, ErrNotKept) {
+			return
+		}
+		if time.Now().After(end) {
+			t.Fatal("the old map of a test alert was not removed")
 		}
 	}
 }

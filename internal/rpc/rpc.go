@@ -144,6 +144,8 @@ func (s *Server) fail(err error) error {
 		return nil
 	case errors.Is(err, store.ErrNotFound):
 		return status.Error(codes.NotFound, "no such alert")
+	case errors.Is(err, store.ErrNotKept):
+		return status.Error(codes.NotFound, err.Error())
 	case errors.Is(err, context.Canceled), errors.Is(err, context.DeadlineExceeded):
 		return status.FromContextError(err).Err()
 	}

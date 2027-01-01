@@ -141,7 +141,8 @@ only what is theirs, and can delete all of it. The relay never asks it anything,
 
 - It does not read sky maps. Gravitational-wave alerts come with a map of probabilities and no single position, so filters about position
   don't match them. The link to the map is passed on.
-- It keeps every alert for ever. The history of a finished delivery goes after 30 days, except the newest one for each event, which the
+- It keeps every alert for ever, but the originals of test alerts with a large sky map only for 7 days. The gravitational-wave detectors send about
+  fifty of those a day, 1 MB each. The history of a finished delivery goes after 30 days, except the newest one for each event, which the
   relay needs so that a late retraction still follows.
 - I checked the angles against [Astropy](https://www.astropy.org): the height of a place in the sky is at most 0.008° off and the Sun's
   0.011°. That is fine for "is it up", not for pointing.

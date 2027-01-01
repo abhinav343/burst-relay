@@ -2,6 +2,7 @@ package store
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"time"
 )
@@ -31,7 +32,34 @@ func (s *Store) CleanUp(ctx context.Context, before time.Time) (total int64, err
 	}
 }
 
-// KeepClean runs CleanUp now and then until the context ends. A failure is not
+// KeepTestMaps is how long the original of a test alert with a sky map stays.
+const KeepTestMaps = 7 * 24 * time.Hour
+
+// ErrNotKept is what Raw says when DropTestMaps has removed an original.
+var ErrNotKept = errors.New("this was a test alert with a large sky map, and its original is only kept for 7 days")
+
+// DropTestMaps empties the originals of test alerts that came before a time and
+// are large, which means that a sky map is in them. It returns how many. The
+// gravitational-wave detectors send about fifty a day, a megabyte each. What
+// was read from the alert stays, and so does its hash: Raw can tell by it that
+// something was there, and Save that the alert is not new.
+func (s *Store) DropTestMaps(ctx context.Context, before time.Time) (total int64, err error) {
+	const step = 100 // short transactions here too
+	for {
+		tag, err := s.pool.Exec(ctx, `UPDATE notices SET raw = '' WHERE seq IN (
+			SELECT seq FROM notices WHERE is_test AND has_skymap AND received_at < $1 AND octet_length(raw) > 100000
+			ORDER BY seq LIMIT $2 FOR UPDATE SKIP LOCKED)`, before, step)
+		if err != nil {
+			return total, err
+		}
+		total += tag.RowsAffected()
+		if tag.RowsAffected() < step {
+			return total, nil
+		}
+	}
+}
+
+// KeepClean runs both clean-ups now and then until the context ends. A failure is not
 // worth stopping the relay for: the next round does what this one left.
 func (s *Store) KeepClean(ctx context.Context, every time.Duration, log *slog.Logger) {
 	t := time.NewTicker(every)
@@ -45,6 +73,15 @@ func (s *Store) KeepClean(ctx context.Context, every time.Duration, log *slog.Lo
 			log.Error("clean-up", "error", err)
 		case n > 0:
 			log.Info("removed old deliveries", "count", n)
+		}
+		n, err = s.DropTestMaps(ctx, time.Now().Add(-KeepTestMaps))
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			log.Error("clean-up of sky maps", "error", err)
+		case n > 0:
+			log.Info("removed old sky maps of test alerts", "count", n)
 		}
 		select {
 		case <-ctx.Done():

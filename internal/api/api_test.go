@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"bytes"
 	"context"
 	"encoding/json"
 	"fmt"
@@ -194,6 +195,25 @@ func TestRawIsNeverServedAsAPage(t *testing.T) {
 	code, m, h := r.call("GET", "/v1/notices/1/raw", "", "")
 	if code != 200 || !strings.HasPrefix(h.Get("Content-Type"), "text/plain") || h.Get("X-Content-Type-Options") != "nosniff" || !strings.Contains(m["text"].(string), "alert(1)") {
 		t.Fatal(code, m, h)
+	}
+}
+
+func TestOriginalThatWasNotKept(t *testing.T) {
+	r := newRig(t)
+	long := time.Now().Add(-store.KeepTestMaps - time.Hour)
+	_, err := r.s.Store.Save(context.Background(), []store.Incoming{{Topic: "t", Raw: bytes.Repeat([]byte("x"), 1_000_000),
+		Notice: notice.Notice{Mission: "LVK", Kind: "gravitational-wave", AlertType: "initial", Title: "MS1", Test: true, HasSkymap: true}}}, long)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.s.Store.DropTestMaps(context.Background(), time.Now().Add(-store.KeepTestMaps)); err != nil {
+		t.Fatal(err)
+	}
+	if code, m, _ := r.call("GET", "/v1/notices/1/raw", "", ""); code != 410 || !strings.Contains(fmt.Sprint(m["error"]), "7 days") {
+		t.Errorf("the original: %d %v", code, m)
+	}
+	if code, m, _ := r.call("GET", "/v1/notices/1", "", ""); code != 200 || m["title"] != "MS1" {
+		t.Errorf("the alert: %d %v", code, m)
 	}
 }
 

@@ -175,7 +175,10 @@ async function toggle(seq, open) {
   const raw = el("div", {}, el("button", { type: "button", id: `raw-${seq}`, class: "raw", onclick: async (e) => {
     e.target.disabled = true;
     try { raw.replaceChildren(el("h3", {}, "As it was sent"), el("pre", { tabindex: 0 }, await api(`/notices/${seq}/raw`))); }
-    catch (x) { e.target.disabled = false; e.target.textContent = `${x.message} Try again`; }
+    catch (x) {
+      if (x.status === 410) return raw.replaceChildren(el("p", {}, `${x.message[0].toUpperCase()}${x.message.slice(1)}.`)); // gone for good
+      e.target.disabled = false; e.target.textContent = `${x.message} Try again`;
+    }
   } }, `Show it as it was sent (${count(n.size, "byte")})`));
   cell.append(el("div", { class: "cols" }, el("div", {}, el("h3", {}, "This alert"), el("dl", {}, ...facts.flatMap(([k, v]) => [el("dt", {}, k), el("dd", {}, v)]))), story), raw);
   if (!n.event_key) return;
