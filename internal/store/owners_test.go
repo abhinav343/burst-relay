@@ -172,3 +172,67 @@ func TestVersionBeforeStillWorks(t *testing.T) {
 		t.Error(err)
 	}
 }
+
+func TestNewReceiversWaitForTheCheck(t *testing.T) {
+	s := open(t)
+	if x := must[Subscription](t)(s.AddSubscription(ctx, op, "o", "http://o", filter.Filter{}, t0)); !x.Active || x.ConfirmedAt == nil {
+		t.Errorf("the operator's: %+v", x)
+	}
+	a := must[Subscription](t)(s.AddSubscription(ctx, ann, "a", "http://a", filter.Filter{}, t0))
+	waits := func(when string) {
+		t.Helper()
+		x := must[Subscription](t)(s.Subscription(ctx, ann, a.ID))
+		if x.Active || x.ConfirmedAt != nil || x.PausedReason != Unchecked {
+			t.Errorf("%s: %+v", when, x)
+		}
+	}
+	if a.Active || a.ConfirmedAt != nil || a.PausedReason != Unchecked {
+		t.Errorf("as it was added: %+v", a)
+	}
+	waits("new")
+	yes, no, name, other, same := true, false, "dome", "http://b", "http://a"
+	if err := s.ChangeSubscription(ctx, ann, a.ID, Change{Active: &yes}); !errors.Is(err, ErrUnconfirmed) {
+		t.Error("the check was skipped:", err)
+	}
+	if err := s.ChangeSubscription(ctx, ann, a.ID, Change{Active: &no}); err != nil {
+		t.Error(err)
+	}
+	waits("paused by hand while waiting")
+	if err := s.Confirm(ctx, ben, a.ID, a.URL, t0); !errors.Is(err, ErrNotFound) {
+		t.Error("ben confirmed what is ann's:", err)
+	}
+	if err := s.Confirm(ctx, ann, a.ID, other, t0); !errors.Is(err, ErrChanged) {
+		t.Error("the answer came from another address:", err)
+	}
+	waits("answered from another address")
+	if err := s.Confirm(ctx, ann, a.ID, a.URL, t0); err != nil {
+		t.Fatal(err)
+	}
+	if x := must[Subscription](t)(s.Subscription(ctx, ann, a.ID)); !x.Active || x.ConfirmedAt == nil || x.PausedReason != "" {
+		t.Errorf("after the check: %+v", x)
+	}
+	// Nothing but a new address asks for a new check.
+	if err := s.ChangeSubscription(ctx, ann, a.ID, Change{Name: &name, URL: &same, Filter: &filter.Filter{IncludeTests: true}}); err != nil {
+		t.Fatal(err)
+	}
+	if x := must[Subscription](t)(s.Subscription(ctx, ann, a.ID)); !x.Active || x.Name != name || !x.Filter.IncludeTests {
+		t.Errorf("after a new name: %+v", x)
+	}
+	// Checking one again that was paused by hand does not start it.
+	if err := errors.Join(s.ChangeSubscription(ctx, ann, a.ID, Change{Active: &no}), s.Confirm(ctx, ann, a.ID, a.URL, t0)); err != nil {
+		t.Fatal(err)
+	}
+	if x := must[Subscription](t)(s.Subscription(ctx, ann, a.ID)); x.Active || x.PausedReason != "paused by hand" {
+		t.Errorf("paused by hand, then checked: %+v", x)
+	}
+	if err := s.ChangeSubscription(ctx, ann, a.ID, Change{URL: &other, Active: &yes}); !errors.Is(err, ErrUnconfirmed) {
+		t.Error("a new address was started without a check:", err)
+	}
+	if err := s.ChangeSubscription(ctx, ann, a.ID, Change{URL: &other}); err != nil {
+		t.Fatal(err)
+	}
+	waits("new address")
+	if x := must[Subscription](t)(s.Subscription(ctx, ann, a.ID)); x.URL != other {
+		t.Error(x.URL)
+	}
+}

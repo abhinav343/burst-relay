@@ -6,7 +6,7 @@
 //	burstctl show 42                    one alert, as NASA sent it
 //	burstctl status
 //	burstctl sub add -name dome -url https://example.com/hook -filter filter.json
-//	burstctl sub list | history ID | test ID | pause ID | resume ID | delete ID
+//	burstctl sub list | check ID | history ID | test ID | pause ID | resume ID | delete ID
 //	burstctl again DELIVERY-ID          send a finished delivery once more
 //
 // BURST_TOKEN must be set for sub and again.
@@ -309,7 +309,7 @@ func stat(ctx context.Context) error {
 
 func sub(ctx context.Context, args []string) error {
 	if len(args) == 0 {
-		return errors.New("usage: burstctl sub add | list | history | test | pause | resume | delete")
+		return errors.New("usage: burstctl sub add | list | check | history | test | pause | resume | delete")
 	}
 	cmd, rest := args[0], args[1:]
 	const base = "/v1/subscriptions"
@@ -345,8 +345,9 @@ func sub(ctx context.Context, args []string) error {
 	switch cmd {
 	case "history":
 		return call(ctx, "GET", path+"/deliveries", nil, os.Stdout)
-	case "test":
-		return call(ctx, "POST", path+"/test", nil, os.Stdout)
+	case "check", "test":
+		at := map[string]string{"check": "/confirm", "test": "/test"}[cmd]
+		return call(ctx, "POST", path+at, nil, os.Stdout)
 	case "pause", "resume":
 		return call(ctx, "PATCH", path, map[string]any{"active": cmd == "resume"}, os.Stdout)
 	case "delete":

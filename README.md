@@ -78,6 +78,12 @@ burstctl sub add -name "my telescope" -url https://example.com/hook -filter toni
 That filter means: bursts known to within 5°, which will be 30° above the horizon in a dark sky at this place within 6 hours. Calls are signed as described at
 [standardwebhooks.com](https://www.standardwebhooks.com). Drop calls whose `webhook-id` you have already dealt with.
 
+A new receiver starts out paused. The relay asks it once whether it wants alerts, by sending `{"type":"challenge","challenge":"..."}`. Answer with the same
+challenge, as plain text or as `{"challenge":"..."}`, and alerts start. This keeps people from aiming the relay at somebody else's server, and a new address is asked
+again. Receivers added with `BURST_TOKEN`, by the person who runs the relay, are not asked.
+
+There is a complete receiver to start from in [Python](examples/receiver.py) and in [Go](examples/receiver/main.go). Both check the signature.
+
 **A stream.** `burstctl watch -state seen.txt` prints alerts as they come and carries on where it stopped. It uses the gRPC service in
 [relay.proto](proto/burstrelay/v1/relay.proto), which you can call from any language.
 

@@ -16,7 +16,15 @@ var (
 	ErrTooMany = errors.New("too many receivers")
 	// ErrRemoved means the account has been deleted.
 	ErrRemoved = errors.New("this account is gone")
+	// ErrUnconfirmed means the receiver has not answered the check.
+	ErrUnconfirmed = errors.New("the receiver has not answered the check")
+	// ErrChanged means the receiver got another address during the check.
+	ErrChanged = errors.New("the address was changed during the check")
 )
+
+// Unchecked is why a receiver is paused until it has answered the check. To be
+// paused is enough to keep alerts away, also in versions that know no checks.
+const Unchecked = "waiting for the check"
 
 // Who is asking. Everybody finds only their own receivers, and somebody
 // else's look as if they did not exist. The operator, who runs the relay,
@@ -81,4 +89,20 @@ func (s *Store) RemoveOwner(ctx context.Context, owner string, now time.Time) er
 		_, err := tx.Exec(ctx, `DELETE FROM subscriptions WHERE owner = $1`, owner)
 		return err
 	})
+}
+
+// Confirm lets a receiver in that has answered the check at this address.
+func (s *Store) Confirm(ctx context.Context, who Who, id, url string, now time.Time) error {
+	err := found(s.pool.Exec(ctx, `UPDATE subscriptions SET
+		active = active OR confirmed_at IS NULL,
+		paused_reason = CASE WHEN confirmed_at IS NULL THEN '' ELSE paused_reason END,
+		confirmed_at = $5
+		WHERE `+mine+` AND id = $3 AND url = $4`, who.args(id, url, now)...))
+	if !errors.Is(err, ErrNotFound) {
+		return err
+	}
+	if err := s.has(ctx, `SELECT 1 FROM subscriptions WHERE `+mine+` AND id = $3`, who.args(id)...); err != nil {
+		return err
+	}
+	return ErrChanged
 }

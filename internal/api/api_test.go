@@ -83,7 +83,7 @@ func (r *rig) add(event, raw string) {
 func TestSubscriptionsNeedTheToken(t *testing.T) {
 	r := newRig(t)
 	paths := []string{"GET /v1/subscriptions", "POST /v1/subscriptions", "GET /v1/subscriptions/x", "PATCH /v1/subscriptions/x", "DELETE /v1/subscriptions/x",
-		"POST /v1/subscriptions/x/secret", "POST /v1/subscriptions/x/test", "GET /v1/subscriptions/x/deliveries", "GET /v1/deliveries/1/tries", "POST /v1/deliveries/1/again"}
+		"POST /v1/subscriptions/x/secret", "POST /v1/subscriptions/x/test", "POST /v1/subscriptions/x/confirm", "GET /v1/subscriptions/x/deliveries", "GET /v1/deliveries/1/tries", "POST /v1/deliveries/1/again"}
 	for _, p := range paths {
 		method, path, _ := strings.Cut(p, " ")
 		for _, tok := range []string{"", "wrong", token + "x"} {
@@ -302,20 +302,20 @@ func (r *rig) withAccounts() *accounttest.Signer {
 func TestTwoPeople(t *testing.T) {
 	r := newRig(t)
 	g := r.withAccounts()
-	hook := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
-	defer hook.Close()
 	ann, ben := g.Pass(annID, account.Receivers, time.Now()), g.Pass(benID, account.Receivers, time.Now())
-	code, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"dome","url":"`+hook.URL+`"}`, ann)
+	code, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"dome","url":"`+r.hook(func() {})+`"}`, ann)
 	if code != 201 {
 		t.Fatal(code, m)
 	}
 	id := m["id"].(string)
-	r.letIn(id)
+	if _, m, _ = r.call("POST", "/v1/subscriptions/"+id+"/confirm", "", ann); m["ok"] != true {
+		t.Fatal(m)
+	}
 	r.add("e:1", "x")
 	_, m, _ = r.call("GET", "/v1/subscriptions/"+id+"/deliveries", "", ann)
 	d := fmt.Sprint(m["deliveries"].([]any)[0].(map[string]any)["id"])
 
-	for _, p := range []string{"GET /v1/subscriptions/" + id, "PATCH /v1/subscriptions/" + id, "POST /v1/subscriptions/" + id + "/secret", "POST /v1/subscriptions/" + id + "/test",
+	for _, p := range []string{"GET /v1/subscriptions/" + id, "PATCH /v1/subscriptions/" + id, "POST /v1/subscriptions/" + id + "/secret", "POST /v1/subscriptions/" + id + "/test", "POST /v1/subscriptions/" + id + "/confirm",
 		"GET /v1/subscriptions/" + id + "/deliveries", "GET /v1/deliveries/" + d + "/tries", "POST /v1/deliveries/" + d + "/again", "DELETE /v1/subscriptions/" + id} {
 		method, path, _ := strings.Cut(p, " ")
 		code, m, _ := r.call(method, path, `{"name":"taken"}`, ben)
@@ -335,12 +335,62 @@ func TestTwoPeople(t *testing.T) {
 	}
 }
 
-// letIn does what answering the check will do.
-func (r *rig) letIn(id string) {
-	r.Helper()
-	yes := true
-	if err := r.s.Store.ChangeSubscription(context.Background(), store.Who{Operator: true}, id, store.Change{Active: &yes}); err != nil {
-		r.Fatal(err)
+// hook starts a receiver that answers the check, and calls f each time first.
+func (r *rig) hook(f func()) string {
+	h := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, q *http.Request) {
+		var m struct{ Challenge string }
+		json.NewDecoder(q.Body).Decode(&m)
+		f()
+		io.WriteString(w, m.Challenge)
+	}))
+	r.Cleanup(h.Close)
+	return h.URL
+}
+
+func TestTheCheck(t *testing.T) {
+	r := newRig(t)
+	ann := r.withAccounts().Pass(annID, account.Receivers, time.Now())
+	add := func(url string) string {
+		_, m, _ := r.call("POST", "/v1/subscriptions", `{"name":"a","url":"`+url+`"}`, ann)
+		if m["active"] != false || m["paused_reason"] != store.Unchecked || m["secret"] == nil {
+			t.Fatal(m)
+		}
+		return "/v1/subscriptions/" + m["id"].(string)
+	}
+	silent := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer silent.Close()
+	path := add(silent.URL)
+	if code, m, _ := r.call("POST", path+"/confirm", "", ann); code != 200 || m["ok"] != false || m["error"] == nil {
+		t.Error(code, m)
+	}
+	for _, c := range [][3]string{{"PATCH", path, `{"active":true}`}, {"POST", path + "/test", ""}} {
+		if code, m, _ := r.call(c[0], c[1], c[2], ann); code != 409 || !strings.Contains(m["error"].(string), "check first") {
+			t.Error("the check can be skipped:", c, code, m)
+		}
+	}
+	good := r.hook(func() {})
+	if code, m, _ := r.call("PATCH", path, `{"url":"`+good+`"}`, ann); code != 200 || m["active"] != false {
+		t.Error(code, m)
+	}
+	if code, m, _ := r.call("POST", path+"/confirm", "", ann); code != 200 || m["ok"] != true {
+		t.Error(code, m)
+	}
+	if _, m, _ := r.call("GET", path, "", ann); m["active"] != true || m["confirmed_at"] == nil {
+		t.Error(m)
+	}
+	if code, m, _ := r.call("POST", path+"/test", "", ann); code != 200 || m["ok"] != true {
+		t.Error(code, m)
+	}
+
+	// A receiver of Ann's answers, but while it does, the address becomes one
+	// of somebody else, who was never asked.
+	var tricky string
+	tricky = add(r.hook(func() { r.call("PATCH", tricky, `{"url":"`+silent.URL+`"}`, ann) }))
+	if code, m, _ := r.call("POST", tricky+"/confirm", "", ann); code != 409 || !strings.Contains(m["error"].(string), "changed") {
+		t.Error(code, m)
+	}
+	if _, m, _ := r.call("GET", tricky, "", ann); m["active"] != false || m["url"] != silent.URL {
+		t.Error("an address that was never asked is let in:", m)
 	}
 }
 

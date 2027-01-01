@@ -122,10 +122,11 @@ type reply struct {
 	retryAfter time.Duration
 	err        error
 	took       time.Duration
+	said       string // the beginning of the answer
 }
 
-func post(ctx context.Context, hc *http.Client, sub store.Subscription, id string, p Payload, now time.Time) reply {
-	body, err := json.Marshal(p)
+func post(ctx context.Context, hc *http.Client, sub store.Subscription, id string, what any, now time.Time) reply {
+	body, err := json.Marshal(what)
 	if err != nil {
 		return reply{err: err}
 	}
@@ -147,9 +148,9 @@ func post(ctx context.Context, hc *http.Client, sub store.Subscription, id strin
 	}
 	defer resp.Body.Close()
 	said, _ := io.ReadAll(io.LimitReader(resp.Body, 300))
-	r.status = resp.StatusCode
+	r.status, r.said = resp.StatusCode, string(said)
 	if r.status < 200 || r.status > 299 {
-		r.err = fmt.Errorf("the receiver answered %d %s", r.status, oneLine(string(said)))
+		r.err = fmt.Errorf("the receiver answered %d %s", r.status, oneLine(r.said))
 		if r.status >= 300 && r.status < 400 {
 			r.err = fmt.Errorf("the receiver answered %d; redirects are not followed", r.status)
 		}

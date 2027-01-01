@@ -89,6 +89,7 @@ func (s *Server) Handler() http.Handler {
 	locked("PATCH /v1/subscriptions/{id}", s.changeSub)
 	locked("DELETE /v1/subscriptions/{id}", s.deleteSub)
 	locked("POST /v1/subscriptions/{id}/secret", s.newSecret)
+	locked("POST /v1/subscriptions/{id}/confirm", s.confirmSub)
 	locked("POST /v1/subscriptions/{id}/test", s.testSub)
 	locked("GET /v1/subscriptions/{id}/deliveries", s.deliveries)
 	locked("GET /v1/deliveries/{id}/tries", s.tries)
@@ -125,6 +126,10 @@ func (s *Server) wrap(h handler) http.Handler {
 			reply(w, 404, map[string]string{"error": "not found"})
 		case errors.Is(err, store.ErrTooMany):
 			reply(w, 409, map[string]string{"error": fmt.Sprintf("you already have %d receivers", store.MaxReceivers)})
+		case errors.Is(err, store.ErrUnconfirmed):
+			reply(w, 409, map[string]string{"error": "the receiver has to answer the check first"})
+		case errors.Is(err, store.ErrChanged):
+			reply(w, 409, map[string]string{"error": "the address was changed during the check; check it again"})
 		case errors.Is(err, store.ErrRemoved):
 			reply(w, 401, map[string]string{"error": wrongToken})
 		case store.IsBadValue(err):
@@ -563,10 +568,29 @@ func (s *Server) newSecret(w http.ResponseWriter, r *http.Request, who store.Who
 	return reply(w, 200, map[string]string{"secret": secret})
 }
 
+// confirmSub sends a new receiver the check, and lets it in if it answers.
+func (s *Server) confirmSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
+	x, err := s.Store.Subscription(r.Context(), who, r.PathValue("id"))
+	if err != nil {
+		return err
+	}
+	if err := s.Deliver.Challenge(r.Context(), x); err != nil {
+		return reply(w, 200, map[string]any{"ok": false, "error": err.Error()})
+	}
+	if err := s.Store.Confirm(r.Context(), who, x.ID, x.URL, time.Now().UTC()); err != nil {
+		return err
+	}
+	s.Hub.Tell()
+	return reply(w, 200, map[string]any{"ok": true})
+}
+
 func (s *Server) testSub(w http.ResponseWriter, r *http.Request, who store.Who) error {
 	x, err := s.Store.Subscription(r.Context(), who, r.PathValue("id"))
 	if err != nil {
 		return err
+	}
+	if x.ConfirmedAt == nil {
+		return store.ErrUnconfirmed
 	}
 	status, took, err := s.Deliver.Test(r.Context(), x)
 	out := map[string]any{"ok": err == nil, "status": status, "took_ms": took.Milliseconds()}

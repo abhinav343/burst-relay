@@ -25,6 +25,7 @@ type Subscription struct {
 	PausedReason string        `json:"paused_reason,omitempty"`
 	FailingSince *time.Time    `json:"failing_since,omitempty"`
 	CreatedAt    time.Time     `json:"created_at"`
+	ConfirmedAt  *time.Time    `json:"confirmed_at,omitempty"` // when the receiver answered the check
 	Waiting      int           `json:"waiting"`
 	Sent         int           `json:"sent"`
 	Dead         int           `json:"dead"`
@@ -35,13 +36,13 @@ type querier interface {
 }
 
 func subscriptions(ctx context.Context, q querier, where string, args ...any) ([]Subscription, error) {
-	rows, err := q.Query(ctx, `SELECT id, name, url, secret, filter, active, paused_reason, failing_since, created_at
+	rows, err := q.Query(ctx, `SELECT id, name, url, secret, filter, active, paused_reason, failing_since, created_at, confirmed_at
 		FROM subscriptions `+where+` ORDER BY created_at, id`, args...)
 	if err != nil {
 		return nil, err
 	}
 	return pgx.CollectRows(rows, func(r pgx.CollectableRow) (x Subscription, err error) {
-		err = r.Scan(&x.ID, &x.Name, &x.URL, &x.Secret, &x.Filter, &x.Active, &x.PausedReason, &x.FailingSince, &x.CreatedAt)
+		err = r.Scan(&x.ID, &x.Name, &x.URL, &x.Secret, &x.Filter, &x.Active, &x.PausedReason, &x.FailingSince, &x.CreatedAt, &x.ConfirmedAt)
 		return x, err
 	})
 }
@@ -94,13 +95,18 @@ func newSecret() string {
 func (s *Store) AddSubscription(ctx context.Context, who Who, name, url string, f filter.Filter, now time.Time) (Subscription, error) {
 	b := make([]byte, 8)
 	rand.Read(b)
-	x := Subscription{ID: "sub_" + hex.EncodeToString(b), Name: name, URL: url, Secret: newSecret(), Filter: f, Active: true, CreatedAt: now.UTC()}
+	x := Subscription{ID: "sub_" + hex.EncodeToString(b), Name: name, URL: url, Secret: newSecret(), Filter: f, CreatedAt: now.UTC()}
+	if who.Operator {
+		x.Active, x.ConfirmedAt = true, &x.CreatedAt // they answer for it themselves
+	} else {
+		x.PausedReason = Unchecked
+	}
 	err := pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
 		if err := mayAdd(ctx, tx, who); err != nil {
 			return err
 		}
-		_, err := tx.Exec(ctx, `INSERT INTO subscriptions (id, name, url, secret, filter, created_at, owner) VALUES ($1,$2,$3,$4,$5,$6,$7)`,
-			x.ID, x.Name, x.URL, x.Secret, x.Filter, x.CreatedAt, who.Owner)
+		_, err := tx.Exec(ctx, `INSERT INTO subscriptions (id, name, url, secret, filter, created_at, owner, active, paused_reason, confirmed_at)
+			VALUES ($1,$2,$3,$4,$5,$6,$7,$8,$9,$10)`, x.ID, x.Name, x.URL, x.Secret, x.Filter, x.CreatedAt, who.Owner, x.Active, x.PausedReason, x.ConfirmedAt)
 		return err
 	})
 	if err != nil {
@@ -119,12 +125,36 @@ type Change struct {
 
 // ChangeSubscription alters a subscription. Alerts that arrive while it is
 // paused are not queued; ones that were already waiting go out when it resumes.
+// With a new address, an account's receiver has to answer the check again.
 func (s *Store) ChangeSubscription(ctx context.Context, who Who, id string, c Change) error {
-	return found(s.pool.Exec(ctx, `UPDATE subscriptions SET
-		name = coalesce($4, name), url = coalesce($5, url), filter = coalesce($6, filter),
-		active = coalesce($7, active),
-		paused_reason = CASE WHEN $7 IS NULL THEN paused_reason WHEN $7 THEN '' ELSE 'paused by hand' END
-		WHERE `+mine+` AND id = $3`, who.args(id, c.Name, c.URL, c.Filter, c.Active)...))
+	return pgx.BeginFunc(ctx, s.pool, func(tx pgx.Tx) error {
+		var owner, url string
+		var confirmed bool
+		err := tx.QueryRow(ctx, `SELECT owner, url, confirmed_at IS NOT NULL FROM subscriptions WHERE `+mine+` AND id = $3 FOR UPDATE`,
+			who.args(id)...).Scan(&owner, &url, &confirmed)
+		if errors.Is(err, pgx.ErrNoRows) {
+			return ErrNotFound
+		}
+		if err != nil {
+			return err
+		}
+		if owner != "" && c.URL != nil && *c.URL != url {
+			confirmed = false
+		}
+		if !confirmed {
+			if c.Active != nil && *c.Active {
+				return ErrUnconfirmed
+			}
+			c.Active = nil // it is paused already, and for a better reason
+		}
+		_, err = tx.Exec(ctx, `UPDATE subscriptions SET
+			name = coalesce($2, name), url = coalesce($3, url), filter = coalesce($4, filter),
+			active = $6 AND coalesce($5, active),
+			paused_reason = CASE WHEN NOT $6 THEN $7 WHEN $5 IS NULL THEN paused_reason WHEN $5 THEN '' ELSE 'paused by hand' END,
+			confirmed_at = CASE WHEN $6 THEN confirmed_at END
+			WHERE id = $1`, id, c.Name, c.URL, c.Filter, c.Active, confirmed, Unchecked)
+		return err
+	})
 }
 
 // NewSecret replaces the signing secret.
