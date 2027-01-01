@@ -16,6 +16,11 @@
 | Token page asked too often | count requests over a simulated day |
 | Wrong sky position | compare with Astropy |
 | Alerts read wrongly | read all of NASA's published example notices |
+| An update spoils the database | open one made before the tables had version numbers, start eight relays at once, and start an older version on newer tables |
+| The clean-up removes too much | a retraction that comes months after the clean-up must still be sent |
+| A backup that is no backup | a dump that fails, one that is cut short, and an upload that is refused must not count as saved |
+| A new version does not start | the server must go back to the one before |
+| The public record says “up” without having looked | skipped and late checks must show as gaps |
 | Webhook used to reach a private network | private, loopback and link-local addresses, by number and by name |
 
 ## The crash experiment

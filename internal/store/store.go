@@ -4,7 +4,6 @@ package store
 import (
 	"context"
 	"crypto/sha256"
-	_ "embed"
 	"errors"
 	"fmt"
 	"strings"
@@ -17,9 +16,6 @@ import (
 	"github.com/abhinav343/burst-relay/internal/crash"
 	"github.com/abhinav343/burst-relay/notice"
 )
-
-//go:embed schema.sql
-var schema string
 
 const (
 	lockWriter  = 0x6275727374 // "burst"
@@ -36,21 +32,14 @@ var ErrNotFound = errors.New("not found")
 // Store is safe for use by many goroutines and by many relays at once.
 type Store struct{ pool *pgxpool.Pool }
 
-// Open connects and creates the tables if they are missing.
+// Open connects and brings the tables up to date.
 func Open(ctx context.Context, url string) (*Store, error) {
 	pool, err := pgxpool.New(ctx, url)
 	if err != nil {
 		return nil, err
 	}
 	s := &Store{pool}
-	err = pgx.BeginFunc(ctx, pool, func(tx pgx.Tx) error {
-		if _, err := tx.Exec(ctx, `SELECT pg_advisory_xact_lock($1)`, int64(lockMigrate)); err != nil {
-			return err
-		}
-		_, err := tx.Exec(ctx, schema)
-		return err
-	})
-	if err != nil {
+	if err := migrate(ctx, pool); err != nil {
 		pool.Close()
 		return nil, fmt.Errorf("set up the database: %w", err)
 	}

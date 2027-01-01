@@ -4,3 +4,9 @@
 /tmp/
 private/
 /site/fonts/
+.terraform/
+*.tfstate
+*.tfstate.*
+*.tfvars
+/deploy/state/
+/deploy/*.dump

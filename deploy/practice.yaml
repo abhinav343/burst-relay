@@ -1,0 +1,12 @@
+# The server's setup with made-up alerts, to try it on your own computer:
+#   docker compose -f compose.yaml -f practice.yaml up
+services:
+  relay:
+    environment:
+      GCN_BROKERS: 127.0.0.1:19092
+      GCN_TOKEN_URL: http://127.0.0.1:19093/oauth2/token
+      GCN_INSECURE: "yes"
+  sim:
+    image: ghcr.io/abhinav343/burst-relay:${TAG}
+    entrypoint: ["/gcn-sim"]
+    network_mode: service:relay # the stand-in only listens on 127.0.0.1

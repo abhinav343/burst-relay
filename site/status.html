@@ -1,0 +1,62 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Is Burst Relay up?</title>
+<meta name="description" content="Every quarter of an hour a computer at GitHub checks whether my relay for NASA's sky alerts is up. This is the whole record.">
+<link rel="icon" href="icon.svg" type="image/svg+xml">
+<link rel="preload" href="fonts/anybody.woff2" as="font" type="font/woff2" crossorigin>
+<link rel="stylesheet" href="style.css">
+<script type="module" src="status.js"></script>
+</head>
+<body class="status" data-record="https://raw.githubusercontent.com/abhinav343/burst-relay/status/status.json">
+<header>
+  <h1><a href="./">Burst Relay</a></h1>
+  <a href="https://github.com/abhinav343/burst-relay">Code on GitHub</a>
+</header>
+
+<main>
+<section class="toy" aria-labelledby="word">
+  <h2 id="word" role="status">Reading</h2>
+  <p class="lead" id="says">Fetching the record.</p>
+  <noscript><p>The page needs JavaScript to draw the record. <a href="https://raw.githubusercontent.com/abhinav343/burst-relay/status/status.json">Here it is as a file</a>.</p></noscript>
+  <div id="drum" hidden>
+    <div class="days"></div>
+    <div class="hours" aria-hidden="true"><span>00:00</span><span>06:00</span><span>12:00</span><span>18:00</span><span>24:00 UTC</span></div>
+    <p id="pick" aria-hidden="true"></p>
+    <ul class="key"><li><svg viewBox="0 0 10 28" aria-hidden="true"><use href="#m-up"/></svg>up</li><li><svg viewBox="0 0 10 28" aria-hidden="true"><use href="#m-down"/></svg>down</li><li><svg viewBox="0 0 10 28" aria-hidden="true"><use href="#m-missing"/></svg>nobody looked</li></ul>
+  </div>
+</section>
+
+<section class="found" id="numbers" aria-labelledby="numbers-h" hidden>
+  <h2 id="numbers-h"></h2>
+  <p id="sum"></p>
+  <h3>When it was down</h3>
+  <p id="never" hidden>Not once since the first check.</p>
+  <table id="outages" hidden>
+    <thead><tr><th scope="col">From (UTC)</th><th scope="col">For about</th><th scope="col">What the check saw</th></tr></thead>
+    <tbody></tbody>
+  </table>
+  <h3>Day by day</h3>
+  <table id="days">
+    <thead><tr><th scope="col">Day (UTC)</th><th scope="col">Checks</th><th scope="col">Found it up</th></tr></thead>
+    <tbody></tbody>
+  </table>
+</section>
+
+<section class="run" aria-labelledby="how-h">
+  <h2 id="how-h">What “up” means</h2>
+  <p>A computer at GitHub asks the relay whether it is ready, every quarter of an hour. Yes means three things: the page can be reached, its database answers, and it has heard NASA's heartbeat in the last 30 seconds. If NASA's side is silent, that counts as down here too, because nobody would get an alert.</p>
+  <p>One bad answer is not enough. The check asks three times, 20 seconds apart. GitHub sometimes runs a check late or skips it, and those show as gaps.</p>
+</section>
+</main>
+
+<footer><p>The alerts come from NASA's <a href="https://gcn.nasa.gov">General Coordinates Network</a>. NASA has not made, checked or approved this.</p></footer>
+<svg width="0" height="0" aria-hidden="true" style="position:absolute"><defs>
+  <symbol id="m-up" viewBox="0 0 10 28"><rect x="3" y="2" width="4" height="24" fill="currentColor"/></symbol>
+  <symbol id="m-down" viewBox="0 0 10 28"><rect class="trouble" x="0" y="0" width="10" height="28"/><path d="M0 0h10M0 28h10" stroke="#07150d" stroke-width="5"/></symbol>
+  <symbol id="m-missing" viewBox="0 0 10 28"><rect x="3" y="12" width="4" height="4" fill="currentColor"/></symbol>
+</defs></svg>
+</body>
+</html>

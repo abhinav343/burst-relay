@@ -1,0 +1,22 @@
+# The only thing on the server that the internet can reach. Caddy gets the
+# HTTPS certificate by itself and renews it.
+{$SITE} {
+	encode
+
+	# Numbers about the inside are for the inside.
+	handle /metrics {
+		respond 404
+	}
+	handle /backup.txt {
+		root * /srv/state
+		file_server
+	}
+
+	@grpc header Content-Type application/grpc*
+	handle @grpc {
+		reverse_proxy h2c://relay:9088
+	}
+	handle {
+		reverse_proxy relay:8088
+	}
+}

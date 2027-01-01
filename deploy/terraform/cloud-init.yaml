@@ -1,0 +1,15 @@
+#cloud-config
+# Runs once, when the server starts for the first time.
+package_update: true
+package_upgrade: true
+packages: [docker.io, docker-compose-v2, jq]
+swap: # the free server has only 1 GB of memory
+  filename: /swapfile
+  size: 2G
+  maxsize: 2G
+write_files:
+  - path: /etc/docker/daemon.json
+    content: '{"log-driver": "json-file", "log-opts": {"max-size": "10m", "max-file": "3"}}'
+runcmd:
+  - usermod -aG docker ${user}
+  - install -d -o ${user} -g ${user} /opt/burst-relay /opt/burst-relay/state

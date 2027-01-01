@@ -57,6 +57,7 @@ def test_one_alert_opens_with_its_whole_event_and_the_original(page):
     page.wait.until(lambda d: len(every(d, ".story li")) >= 2)
     assert "initial" in every(page, ".story li")[0].text
     assert page.find_element("css selector", f"tr.row[data-seq='{seq}'] button").get_attribute("aria-expanded") == "true"
+    assert one(page, ".more dd a[href^='https://gcn.nasa.gov/']").get_attribute("href") == "https://gcn.nasa.gov/notices"
     click(page, one(page, ".raw"))
     page.wait.until(lambda d: "<voe:VOEvent" in text(d, ".more pre"))
     no_errors(page)

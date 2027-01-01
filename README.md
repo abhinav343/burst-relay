@@ -115,14 +115,21 @@ err = c.Commit(ctx, msgs)                       // after you have dealt with the
 | `BURST_SILENT_AFTER` | how long without a heartbeat means the line is dead | `30s` |
 | `BURST_ALLOW_PRIVATE_WEBHOOKS` | allow receivers in private networks | `no` |
 
-Anyone who can reach the two addresses can read the alerts, which are public anyway. The relay has no TLS of its own, so put a proxy such as
-Caddy in front before you open it to the internet.
+Anyone who can reach the two addresses can read the alerts, which are public anyway. The relay has no TLS of its own. Before you open it to the
+internet, put a proxy in front, as the setup below does.
+
+## On a server
+
+[`deploy`](deploy) has what it takes to run this day and night on one small server: Terraform for Azure, Docker Compose, HTTPS with Caddy, a
+backup every night, and updates that go back by themselves when the new version does not start. [docs/running.md](docs/running.md) goes through it
+step by step, including how to get a backup back.
 
 ## Limits
 
 - It does not read sky maps. Gravitational-wave alerts come with a map of probabilities and no single position, so filters about position
   don't match them. The link to the map is passed on.
-- It keeps every alert for ever. There is no clean-up yet.
+- It keeps every alert for ever. The history of a finished delivery goes after 30 days, except the newest one for each event, which the
+  relay needs so that a late retraction still follows.
 - I checked the angles against [Astropy](https://www.astropy.org): the height of a place in the sky is at most 0.008° off and the Sun's
   0.011°. That is fine for "is it up", not for pointing.
 
@@ -132,6 +139,7 @@ Caddy in front before you open it to the internet.
 export TEST_DATABASE_URL=postgres://...
 go test ./...
 pytest e2e
+cd deploy/terraform && terraform test
 ```
 
 They stop the real program at eight named steps between Kafka and the receiver, kill it at random, and cut the database connection in

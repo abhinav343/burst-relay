@@ -61,6 +61,7 @@ jobs:
         options: --health-cmd "pg_isready -h 127.0.0.1" --health-interval 2s --health-retries 30
     env:
       TEST_DATABASE_URL: postgres://postgres:ci-only@localhost:5432/postgres?sslmode=disable
+      TEST_PG: docker run --rm -i --network host -e PGPASSWORD=ci-only postgres:17-alpine # the runner's own pg_dump is older than the server
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
@@ -69,7 +70,7 @@ jobs:
       - uses: actions/setup-go@v7
         with:
           go-version-file: go.mod
-      - run: node --test e2e/rules.test.mjs
+      - run: node --test e2e/rules.test.mjs e2e/status.test.mjs
       - run: sh scripts/site.sh
       - run: pip install -r e2e/requirements.txt
       - run: pytest e2e
@@ -88,8 +89,60 @@ jobs:
       - if: failure()
         run: docker compose logs
 
+  server:
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v7
+      - run: shellcheck deploy/*.sh scripts/*.sh
+      - uses: hashicorp/setup-terraform@v4
+      - run: terraform init && terraform fmt -check && terraform validate && terraform test
+        working-directory: deploy/terraform
+      - name: The whole setup, with practice alerts
+        working-directory: deploy
+        run: |
+          docker build --build-arg VERSION=practice --tag ghcr.io/abhinav343/burst-relay:practice ..
+          sed -e 's/^SITE=.*/SITE=localhost/' -e 's/^GCN_CLIENT_ID=.*/GCN_CLIENT_ID=sim-client/' -e 's/^GCN_CLIENT_SECRET=.*/GCN_CLIENT_SECRET=sim-secret/' \
+            -e "s/^POSTGRES_PASSWORD=.*/POSTGRES_PASSWORD=$(openssl rand -hex 24)/" -e "s/^BURST_TOKEN=.*/BURST_TOKEN=$(openssl rand -hex 24)/" \
+            -e 's/^TAG=.*/TAG=practice/' env.example > .env
+          mkdir -p state && echo 2027-01-01T00:00:00Z > state/backup.txt
+          export COMPOSE_FILE=compose.yaml:practice.yaml
+          docker compose up --detach
+          get() { curl --silent --insecure --fail --retry 60 --retry-delay 1 --retry-all-errors "https://localhost$1"; }
+          get /readyz
+          get /v1/status | tee /dev/stderr | grep --quiet '"version":"practice"'
+          get /backup.txt
+          test "$(curl --silent --insecure --output /dev/null --write-out '%{http_code}' https://localhost/metrics)" = 404
+          echo "gRPC comes through the same port:"
+          printf '\0\0\0\0\0' | curl --silent --insecure --http2 --include --request POST --header 'content-type: application/grpc' --header 'te: trailers' \
+            --data-binary @- --output - https://localhost/burstrelay.v1.RelayService/ListNotices | grep --text --ignore-case 'content-type: application/grpc'
+          docker compose exec -T db pg_dump -U burst -Fc burst > burst-practice.dump
+          ./backup.sh try burst-practice.dump
+      - if: failure()
+        working-directory: deploy
+        run: docker compose -f compose.yaml -f practice.yaml logs
+
+  image:
+    needs: [go, pages-and-tools, docker, server]
+    if: github.event_name == 'push'
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    permissions:
+      contents: read
+      packages: write
+    steps:
+      - uses: actions/checkout@v7
+      - name: Build it and put it where the server can get it
+        env:
+          TOKEN: ${{ github.token }}
+        run: |
+          image=ghcr.io/abhinav343/burst-relay:${GITHUB_SHA::7}
+          docker build --build-arg VERSION="${GITHUB_SHA::7}" --label org.opencontainers.image.source=https://github.com/abhinav343/burst-relay --tag "$image" .
+          echo "$TOKEN" | docker login ghcr.io --username "$GITHUB_ACTOR" --password-stdin
+          docker push "$image"
+
   page:
-    needs: [go, pages-and-tools, docker]
+    needs: [go, pages-and-tools, docker, server]
     if: github.event_name == 'push'
     runs-on: ubuntu-latest
     timeout-minutes: 10
