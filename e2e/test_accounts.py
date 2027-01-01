@@ -6,7 +6,8 @@ It needs the setup from deploy/practice.yaml with accounts switched on. CI shows
   RECEIVER_HOST    the name under which the relay finds this computer
   ACCOUNTS_STOP    command that stops accounts
   ACCOUNTS_START   command that starts it again
-  RESTORE          command that makes a backup and goes back to it"""
+  RESTORE          command that makes a backup and goes back to it
+  BLOCK            command that runs block.sh, which a test may add an account to"""
 
 import json
 import os
@@ -183,6 +184,27 @@ def test_a_backup_brings_receivers_and_accounts_back(two, receiver):
     sign_in(eve, "eve")
     eve.wait.until(lambda d: text(d, ".sub h3") == "dome")
     delete_account(eve, "eve")
+
+
+def test_whoever_is_blocked_stays_out(two, receiver):
+    gus, _ = two
+    name = "gus-" + os.urandom(3).hex()  # blocked for good, so each run needs somebody new
+    sign_in(gus, name)
+    add(gus, "dome", receiver.url)
+    click(gus, button(gus, "Check it", ".sub"))
+    until(receiver.alerts, 60)
+    people = subprocess.run(os.environ["BLOCK"], shell=True, check=True, capture_output=True, text=True).stdout
+    [line] = [p for p in people.splitlines() if f" {name} " in p]
+    assert receiver.url in line
+    subprocess.run(f"{os.environ['BLOCK']} {line.split()[0]}", shell=True, check=True)
+    before, seen = len(receiver.alerts()), stored(gus)
+    until(lambda: stored(gus) > seen + 3, 60)
+    assert len(receiver.alerts()) <= before + 1, "only one that was already on its way may still come"
+    ask_github(gus)
+    one(gus, "[name=login]").send_keys(name)
+    click(gus, one(gus, "#yes"))
+    gus.wait.until(lambda d: "did not work" in text(d, "#sign-in-say"))
+    assert one(gus, "#github").is_displayed() and not one(gus, "#manage").is_displayed()
 
 
 def test_phone_has_no_sideways_scroll(two, receiver):
