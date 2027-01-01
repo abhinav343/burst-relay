@@ -92,6 +92,8 @@ GitHub sends an e-mail when a job of the outside check fails, once for each prob
 | `The relay is down: no database` | `docker compose logs db`, and `df -h` for a full disk |
 | `The last backup is from ...` | `systemctl status burst-backup` and `journalctl -u burst-backup` |
 
+To see whether an alert got lost, run `docker compose exec relay /burst-relay compare -since 24h` in `/opt/burst-relay`. It compares what NASA still has with what is stored, and changes nothing.
+
 ## Getting a backup back for real
 
 ```

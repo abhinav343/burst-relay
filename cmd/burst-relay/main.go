@@ -3,6 +3,7 @@
 //
 //	burst-relay          run the service
 //	burst-relay check    try the GCN sign-in and list which topics can be read
+//	burst-relay compare  look for alerts that NASA has and our store has not
 package main
 
 import (
@@ -72,6 +73,10 @@ func main() {
 		err = run(ctx, cfg, log)
 	case "check":
 		err = check(ctx, cfg)
+	case "compare":
+		code := compare(ctx, cfg, flag.Args()[1:])
+		stop()
+		os.Exit(code)
 	default:
 		fmt.Fprintf(os.Stderr, "unknown command %q\n", flag.Arg(0))
 		os.Exit(2)
@@ -87,6 +92,14 @@ func main() {
 func name(cfg config.Config) string {
 	host, _ := os.Hostname()
 	return host + "/" + cfg.HTTPAddr
+}
+
+// source is the name that alerts from this broker are stored under.
+func source(cfg config.Config) string {
+	if len(cfg.Brokers) > 0 {
+		return "sim"
+	}
+	return cfg.Domain
 }
 
 // client leaves the heartbeat out of the topics that relays share, because each
@@ -192,20 +205,17 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		return dl.Run(ctx, news)
 	})
 	part("clean-up", func() error { db.KeepClean(ctx, time.Hour, log); return nil })
-	source := ""
+	from := ""
 	if cfg.ClientID != "" {
-		source = cfg.Domain
-		if len(cfg.Brokers) > 0 {
-			source = "sim"
-		}
-		in := &ingest.Ingester{Source: source, SilentAfter: cfg.SilentAfter, ReopenAfter: 2 * cfg.SilentAfter, Store: db, Log: log, Open: func() (ingest.Reader, error) { return gcn.New(client(cfg)) }}
+		from = source(cfg)
+		in := &ingest.Ingester{Source: from, SilentAfter: cfg.SilentAfter, ReopenAfter: 2 * cfg.SilentAfter, Store: db, Log: log, Open: func() (ingest.Reader, error) { return gcn.New(client(cfg)) }}
 		line = in.Status
 		part("GCN", func() error { return in.Run(ctx) })
 	} else {
 		log.Warn("GCN_CLIENT_ID is not set: serving stored alerts only")
 	}
 
-	a := &api.Server{Store: db, Hub: hub, Deliver: dl, Line: line, Log: log, Token: cfg.Token, Accounts: cfg.Accounts, AllowPrivate: cfg.AllowPrivate, Proxy: cfg.Proxy, Version: version(), Source: source, Pages: web.Files}
+	a := &api.Server{Store: db, Hub: hub, Deliver: dl, Line: line, Log: log, Token: cfg.Token, Accounts: cfg.Accounts, AllowPrivate: cfg.AllowPrivate, Proxy: cfg.Proxy, Version: version(), Source: from, Pages: web.Files}
 	hs := &http.Server{Handler: a.Handler(), ReadHeaderTimeout: 10 * time.Second, IdleTimeout: 2 * time.Minute,
 		BaseContext: func(net.Listener) context.Context { return ctx }} // ends live streams when we stop
 	gs, closeStreams := rpc.New(&rpc.Server{Store: db, Hub: hub, Line: line, Log: log, Version: version(), Proxy: cfg.Proxy})
