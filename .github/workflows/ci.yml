@@ -183,7 +183,9 @@ jobs:
         run: docker stats --no-stream --format '{{.Name}} {{.MemUsage}}'
       - if: failure()
         working-directory: deploy
-        run: docker compose --profile accounts logs
+        run: |
+          sudo ss --listening --tcp --numeric --processes # once, something else already had port 443
+          docker compose --profile accounts logs
 
   image:
     needs: [go, accounts, pages-and-tools, docker, server]
