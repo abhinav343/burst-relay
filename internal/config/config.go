@@ -7,10 +7,12 @@ import (
 	"fmt"
 	"io/fs"
 	"os"
+	"slices"
 	"strings"
 	"time"
 
 	"github.com/abhinav343/burst-relay/internal/account"
+	"github.com/abhinav343/burst-relay/notice"
 )
 
 // Config is everything the service can be told.
@@ -106,6 +108,9 @@ func FromEnv() (Config, error) {
 		ClientID: env("GCN_CLIENT_ID", ""), ClientSecret: env("GCN_CLIENT_SECRET", ""), Domain: env("GCN_DOMAIN", "gcn.nasa.gov"),
 		Group: env("GCN_GROUP", "burst-relay"), Topics: list("GCN_TOPICS"), Brokers: list("GCN_BROKERS"), TokenURL: env("GCN_TOKEN_URL", ""),
 		Insecure: yes("GCN_INSECURE"), OnlyNew: yes("GCN_ONLY_NEW"),
+	}
+	if len(c.Topics) > 0 && !slices.ContainsFunc(c.Topics, func(t string) bool { return !notice.IsHeartbeat(t) }) {
+		errs = append(errs, errors.New("GCN_TOPICS needs a topic with alerts; the heartbeat is always read"))
 	}
 	if c.SilentAfter, err = time.ParseDuration(env("BURST_SILENT_AFTER", "30s")); err != nil || c.SilentAfter < 3*time.Second {
 		errs = append(errs, errors.New("BURST_SILENT_AFTER must be a time of at least 3s, such as 30s"))

@@ -71,8 +71,10 @@ type Message struct {
 	rec       *kgo.Record
 }
 
-// Client reads alerts. Use it from one goroutine.
+// Client reads alerts. Use it from one goroutine, except for Heartbeats and
+// Behind, which may run beside the rest.
 type Client struct {
+	cfg    Config
 	kc     *kgo.Client
 	Tokens *TokenSource
 }
@@ -115,16 +117,11 @@ func New(c Config) (*Client, error) {
 	if c.OnlyNew {
 		start = kgo.NewOffset().AtEnd()
 	}
-	opts := []kgo.Opt{
-		kgo.SeedBrokers(c.Brokers...),
-		kgo.ClientID("burst-relay"),
-		kgo.SASL(oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
-			t, err := ts.Token(ctx)
-			return oauth.Auth{Token: t}, err
-		})),
+	cl := &Client{cfg: c, Tokens: ts}
+	opts := append(cl.connect(),
 		kgo.ConsumerGroup(c.Group),
 		kgo.SessionTimeout(c.SessionTimeout),
-		kgo.HeartbeatInterval(c.SessionTimeout / 4),
+		kgo.HeartbeatInterval(c.SessionTimeout/4),
 		kgo.ConsumeTopics(slices.Compact(slices.Sorted(slices.Values(c.Topics)))...),
 		kgo.ConsumeResetOffset(start),
 		kgo.AdjustFetchOffsetsFn(onlyNewHeartbeats),
@@ -135,20 +132,35 @@ func New(c Config) (*Client, error) {
 		// Ask for little at a time. An answer that is not here after 15 seconds
 		// is dropped and asked for again, and on a slow line 32 MB never were.
 		// A single alert that is longer than this still comes, whole.
-		kgo.FetchMaxBytes(4 << 20),
-		kgo.FetchMaxPartitionBytes(4 << 20),
-	}
+		kgo.FetchMaxBytes(4<<20),
+		kgo.FetchMaxPartitionBytes(4<<20),
+	)
 	if c.Instance != "" {
 		opts = append(opts, kgo.InstanceID(c.Instance))
 	}
-	if !c.Insecure {
-		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))
-	}
-	kc, err := kgo.NewClient(append(opts, c.Options...)...)
+	kc, err := kgo.NewClient(opts...)
 	if err != nil {
 		return nil, fmt.Errorf("gcn: %w", err)
 	}
-	return &Client{kc: kc, Tokens: ts}, nil
+	cl.kc = kc
+	return cl, nil
+}
+
+// connect says how to reach the broker and sign in. Every connection of this
+// client uses the same token.
+func (c *Client) connect() []kgo.Opt {
+	opts := []kgo.Opt{
+		kgo.SeedBrokers(c.cfg.Brokers...),
+		kgo.ClientID("burst-relay"),
+		kgo.SASL(oauth.Oauth(func(ctx context.Context) (oauth.Auth, error) {
+			t, err := c.Tokens.Token(ctx)
+			return oauth.Auth{Token: t}, err
+		})),
+	}
+	if !c.cfg.Insecure {
+		opts = append(opts, kgo.DialTLSConfig(&tls.Config{MinVersion: tls.VersionTLS12}))
+	}
+	return append(opts, c.cfg.Options...)
 }
 
 // onlyNewHeartbeats starts the heartbeat at its end each time. NASA keeps a

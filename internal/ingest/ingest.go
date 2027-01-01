@@ -18,6 +18,8 @@ import (
 type Reader interface {
 	Poll(ctx context.Context, max int) ([]gcn.Message, error)
 	Commit(ctx context.Context, msgs []gcn.Message) error
+	Heartbeats(ctx context.Context, f func(at time.Time)) error
+	Behind(ctx context.Context) (int64, error)
 	Release()
 	Close()
 }
@@ -46,6 +48,8 @@ type Status struct {
 	Saved         int64             `json:"saved"`
 	Repeats       int64             `json:"repeats_skipped"`
 	Restarts      int64             `json:"reconnects"`
+	Behind        int64             `json:"behind"`                 // alerts NASA has and we have not stored, for all relays together
+	BehindSince   *time.Time        `json:"behind_since,omitempty"` // since when that has not been 0
 	Problem       string            `json:"problem,omitempty"`
 	TopicProblems map[string]string `json:"topic_problems,omitempty"`
 }
@@ -59,10 +63,14 @@ type Ingester struct {
 
 	SilentAfter time.Duration // no heartbeat for this long means silent; default 30 s
 	ReopenAfter time.Duration // silent for this long means start a new connection; default 1 min, and up to five times as long when that does not help
+	StuckAfter  time.Duration // alerts waiting and none read for this long also means start a new connection; default 5 min
+	AskBehind   time.Duration // how often to ask NASA how far behind we are; default 30 s
 	Batch       int           // default 200
 
-	mu sync.Mutex
-	st Status
+	mu        sync.Mutex
+	st        Status // Problem is the one with the database, if any
+	reading   string // the problem with reading, if any
+	readingAt time.Time
 }
 
 func (g *Ingester) defaults() {
@@ -75,6 +83,12 @@ func (g *Ingester) defaults() {
 	if g.Batch == 0 {
 		g.Batch = 200
 	}
+	if g.StuckAfter == 0 {
+		g.StuckAfter = 5 * time.Minute
+	}
+	if g.AskBehind == 0 {
+		g.AskBehind = 30 * time.Second
+	}
 }
 
 // Status tells how things are now.
@@ -84,6 +98,9 @@ func (g *Ingester) Status() Status {
 	s := g.st
 	if s.Line == "" {
 		s.Line = Starting
+	}
+	if s.Problem == "" {
+		s.Problem = g.reading
 	}
 	if len(g.st.TopicProblems) > 0 {
 		s.TopicProblems = make(map[string]string, len(g.st.TopicProblems))
@@ -112,8 +129,15 @@ func (g *Ingester) Run(ctx context.Context) error {
 			return err
 		}
 		opened := time.Now()
+		// These two go on while an alert waits for the database.
+		side, stop := context.WithCancel(ctx)
+		var wg sync.WaitGroup
+		wg.Go(func() { g.listen(side, r) })
+		wg.Go(func() { g.askBehind(side, r) })
 		g.read(ctx, r, opened, wait)
-		r.Close()
+		stop()
+		r.Close() // with the broker gone both this and listen take seconds to end, so let them do it together
+		wg.Wait()
 		// Each new connection asks NASA for a token, so do not hurry when the
 		// last one heard nothing at all.
 		if b := g.Status().LastHeartbeat; b != nil && b.After(opened) {
@@ -122,16 +146,17 @@ func (g *Ingester) Run(ctx context.Context) error {
 			wait = min(wait*2, g.ReopenAfter*5)
 		}
 		if ctx.Err() == nil {
-			g.Log.Warn("no heartbeat for a while, starting a new connection")
+			g.Log.Warn("starting a new connection")
 			g.update(func(s *Status) { s.Restarts++ })
 		}
 	}
 	return ctx.Err()
 }
 
-// read works with one connection until the context ends or the line has been
-// silent for as long as wait.
+// read works with one connection until the context ends, the line has been
+// silent for as long as wait, or alerts are waiting and none come.
 func (g *Ingester) read(ctx context.Context, r Reader, opened time.Time, wait time.Duration) {
+	heard := opened // the last time alerts came in
 	for ctx.Err() == nil {
 		// Wake up at least every second to notice silence.
 		pctx, cancel := context.WithTimeout(ctx, time.Second)
@@ -144,13 +169,74 @@ func (g *Ingester) read(ctx context.Context, r Reader, opened time.Time, wait ti
 			if !g.keep(ctx, r, msgs) {
 				return
 			}
+			heard = time.Now()
 		}
 		r.Release()
-		if g.checkLine(opened, wait) {
+		if g.checkLine(opened, heard, wait) {
 			return
 		}
 		if err != nil && len(msgs) == 0 {
 			sleep(ctx, 200*time.Millisecond) // an error that comes straight back must not spin
+		}
+	}
+}
+
+// stale is how long a problem with reading must not have come back before a
+// heartbeat counts as proof that it is over.
+const stale = 5 * time.Second
+
+// listen notes each heartbeat.
+func (g *Ingester) listen(ctx context.Context, r Reader) {
+	for {
+		err := r.Heartbeats(ctx, func(at time.Time) {
+			g.update(func(s *Status) {
+				if s.Line != Live {
+					s.Line, s.Since = Live, at
+				}
+				s.LastHeartbeat = &at
+				delete(s.TopicProblems, notice.HeartbeatTopic)
+				if at.Sub(g.readingAt) > stale {
+					g.reading = ""
+				}
+			})
+		})
+		if ctx.Err() != nil {
+			return
+		}
+		if err != nil {
+			g.problem(err)
+		}
+		if !sleep(ctx, stale) { // the next try opens a new connection
+			return
+		}
+	}
+}
+
+// askBehind keeps Behind up to date. The heartbeat only shows that the line is
+// open. This shows whether alerts get through it and into the store.
+func (g *Ingester) askBehind(ctx context.Context, r Reader) {
+	for {
+		actx, cancel := context.WithTimeout(ctx, 20*time.Second)
+		n, err := r.Behind(actx)
+		cancel()
+		switch {
+		case ctx.Err() != nil:
+			return
+		case err != nil:
+			g.problem(err) // and the last answer stays
+		default:
+			now := time.Now().UTC()
+			g.update(func(s *Status) {
+				s.Behind = n
+				if n == 0 {
+					s.BehindSince = nil
+				} else if s.BehindSince == nil {
+					s.BehindSince = &now
+				}
+			})
+		}
+		if !sleep(ctx, g.AskBehind) {
+			return
 		}
 	}
 }
@@ -171,8 +257,8 @@ func (g *Ingester) problem(err error) {
 	changed := false
 	g.update(func(s *Status) {
 		if len(topics) == 0 {
-			changed = s.Problem != err.Error()
-			s.Problem = err.Error()
+			changed = g.reading != err.Error()
+			g.reading, g.readingAt = err.Error(), time.Now()
 			return
 		}
 		if s.TopicProblems == nil {
@@ -195,22 +281,12 @@ func (g *Ingester) problem(err error) {
 func (g *Ingester) keep(ctx context.Context, r Reader, msgs []gcn.Message) bool {
 	now := time.Now().UTC()
 	in := make([]store.Incoming, 0, len(msgs))
-	beat := false
 	for _, m := range msgs {
 		if notice.IsHeartbeat(m.Topic) {
-			beat = true
-			continue
+			continue // listen has its own
 		}
 		in = append(in, store.Incoming{Source: g.Source, Topic: m.Topic, Partition: m.Partition, Offset: m.Offset,
 			Published: m.Time, Raw: m.Value, Notice: notice.Parse(m.Topic, m.Value)})
-	}
-	if beat {
-		g.update(func(s *Status) {
-			if s.Line != Live {
-				s.Line, s.Since = Live, now
-			}
-			s.LastHeartbeat, s.Problem = &now, ""
-		})
 	}
 	if len(in) > 0 {
 		crash.Point("after-read")
@@ -221,7 +297,7 @@ func (g *Ingester) keep(ctx context.Context, r Reader, msgs []gcn.Message) bool 
 		g.update(func(s *Status) {
 			s.Saved += int64(n)
 			s.Repeats += int64(len(in) - n)
-			s.LastAlert = &now
+			s.LastAlert, s.Problem = &now, ""
 			for _, x := range in {
 				delete(s.TopicProblems, x.Topic)
 			}
@@ -260,9 +336,9 @@ func (g *Ingester) save(ctx context.Context, in []store.Incoming) (int, bool) {
 	}
 }
 
-// checkLine looks at the heartbeat. It returns true when it is time to give up
-// on this connection.
-func (g *Ingester) checkLine(opened time.Time, wait time.Duration) bool {
+// checkLine looks at the heartbeat, and at whether alerts come if there are any.
+// It returns true when it is time to give up on this connection.
+func (g *Ingester) checkLine(opened, heard time.Time, wait time.Duration) bool {
 	now := time.Now().UTC()
 	reopen := false
 	g.update(func(s *Status) {
@@ -276,6 +352,10 @@ func (g *Ingester) checkLine(opened time.Time, wait time.Duration) bool {
 			g.Log.Warn("the heartbeat stopped", "last", last)
 		}
 		reopen = quiet > wait
+		if b := s.BehindSince; b != nil && now.Sub(heard) > g.StuckAfter && now.Sub(*b) > g.StuckAfter {
+			reopen = true
+			g.Log.Warn("alerts are waiting at GCN and none come in", "waiting", s.Behind, "since", *b)
+		}
 	})
 	return reopen
 }

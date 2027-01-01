@@ -251,6 +251,11 @@ func TestListAndStatus(t *testing.T) {
 	if code, _, _ := r.call("GET", "/readyz", "", ""); code != 200 {
 		t.Error(code)
 	}
+	since := time.Now().Add(-time.Minute)
+	r.s.Line = func() ingest.Status { return ingest.Status{Line: ingest.Live, Behind: 7, BehindSince: &since} }
+	if _, m, _ := r.call("GET", "/metrics", "", ""); !strings.Contains(m["text"].(string), "\nburst_relay_behind 7\n") || !strings.Contains(m["text"].(string), "\nburst_relay_behind_seconds 60.") {
+		t.Error(m)
+	}
 	r.s.Line = func() ingest.Status { return ingest.Status{Line: ingest.Silent} }
 	if code, m, _ := r.call("GET", "/readyz", "", ""); code != 503 || !strings.Contains(m["error"].(string), "silent") {
 		t.Error(code, m)

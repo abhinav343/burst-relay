@@ -8,6 +8,7 @@ import (
 	"log/slog"
 	"strings"
 	"sync"
+	"sync/atomic"
 	"testing"
 	"time"
 
@@ -57,7 +58,7 @@ func newRig(t *testing.T) *rig {
 		t.Fatal(err)
 	}
 	t.Cleanup(db.Close)
-	return &rig{s, db, gcn.Config{ClientID: "sim-client", ClientSecret: "sim-secret", Group: "g", Topics: []string{topic, notice.HeartbeatTopic},
+	return &rig{s, db, gcn.Config{ClientID: "sim-client", ClientSecret: "sim-secret", Group: "g", Topics: []string{topic},
 		Brokers: []string{s.Broker}, TokenURL: s.TokenURL, Insecure: true, Options: []kgo.Opt{kgo.FetchMaxWait(100 * time.Millisecond)}}}
 }
 
@@ -206,6 +207,11 @@ func (deaf) Poll(ctx context.Context, _ int) ([]gcn.Message, error) {
 	sleep(ctx, 5*time.Millisecond)
 	return nil, nil
 }
+func (deaf) Heartbeats(ctx context.Context, _ func(time.Time)) error {
+	<-ctx.Done()
+	return ctx.Err()
+}
+func (deaf) Behind(context.Context) (int64, error)       { return 0, nil }
 func (deaf) Commit(context.Context, []gcn.Message) error { return nil }
 func (deaf) Release()                                    {}
 func (deaf) Close()                                      {}
@@ -246,5 +252,102 @@ func TestTwoRelaysOnOneDatabase(t *testing.T) {
 	time.Sleep(300 * time.Millisecond)
 	if n := r.count(t); n != 40 {
 		t.Fatalf("%d stored, want 40", n)
+	}
+}
+
+// As in Kubernetes: two relays in one group. The heartbeat has one partition,
+// so if they shared it, one of them would hear nothing.
+func TestBothRelaysHearTheHeartbeat(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.sim.Beat(ctx, 100*time.Millisecond)
+	fast := func(g *Ingester) { g.SilentAfter = time.Second; g.ReopenAfter = 2 * time.Second }
+	r.cfg.Instance = "one"
+	a, _ := r.run(t, fast)
+	r.cfg.Instance = "two"
+	b, _ := r.run(t, fast)
+	eventually(t, "both live", func() bool { return a.Status().Line == Live && b.Status().Line == Live })
+	for i := range 40 {
+		r.sim.Publish(ctx, topic, alert(i))
+	}
+	eventually(t, "forty stored", func() bool { return r.count(t) == 40 })
+	time.Sleep(2500 * time.Millisecond) // longer than ReopenAfter
+	for name, s := range map[string]Status{"one": a.Status(), "two": b.Status()} {
+		if s.Line != Live || s.Restarts != 0 {
+			t.Errorf("relay %s: %+v", name, s)
+		}
+	}
+	if n := r.count(t); n != 40 {
+		t.Errorf("%d stored, want 40", n)
+	}
+}
+
+// broken is a database that takes nothing until it is mended.
+type broken struct {
+	Saver
+	mended atomic.Bool
+}
+
+func (b *broken) Save(ctx context.Context, in []store.Incoming, now time.Time) (int, error) {
+	if !b.mended.Load() {
+		return 0, errors.New("disk full")
+	}
+	return b.Saver.Save(ctx, in, now)
+}
+
+// On 1 January 2027 the relay read nothing for ten minutes, and the page said
+// Live, because the heartbeat was fine. The heartbeat is about the line only.
+func TestStuckShowsAsBehind(t *testing.T) {
+	r := newRig(t)
+	ctx, cancel := context.WithCancel(context.Background())
+	defer cancel()
+	go r.sim.Beat(ctx, 100*time.Millisecond)
+	db := &broken{Saver: r.db}
+	g, _ := r.run(t, func(g *Ingester) { g.Store = db; g.AskBehind = 100 * time.Millisecond })
+	for i := range 3 {
+		r.sim.Publish(ctx, topic, alert(i))
+	}
+	eventually(t, "three behind", func() bool { return g.Status().Behind == 3 })
+	since := *g.Status().BehindSince
+	time.Sleep(time.Second)
+	s := g.Status()
+	if s.Line != Live || s.BehindSince == nil || !s.BehindSince.Equal(since) {
+		t.Errorf("a heartbeat, and behind since %v: %+v", since, s)
+	}
+	if !strings.Contains(s.Problem, "disk full") {
+		t.Errorf("the heartbeat hides the problem: %q", s.Problem)
+	}
+	db.mended.Store(true)
+	eventually(t, "caught up", func() bool { s := g.Status(); return s.Behind == 0 && s.BehindSince == nil && s.Problem == "" })
+}
+
+// numb hears heartbeats but is never given the alerts that wait.
+type numb struct{ deaf }
+
+func (numb) Behind(context.Context) (int64, error) { return 3, nil }
+func (numb) Heartbeats(ctx context.Context, f func(time.Time)) error {
+	for sleep(ctx, 5*time.Millisecond) {
+		f(time.Now())
+	}
+	return ctx.Err()
+}
+
+// The alerts have a connection of their own. When only that one is broken, the
+// heartbeat does not show it.
+func TestNewConnectionWhenAlertsWaitAndNoneCome(t *testing.T) {
+	var opened atomic.Int64
+	g := &Ingester{Log: quiet, AskBehind: 10 * time.Millisecond, StuckAfter: 300 * time.Millisecond, Open: func() (Reader, error) {
+		opened.Add(1)
+		return numb{}, nil
+	}}
+	ctx, cancel := context.WithTimeout(context.Background(), 1100*time.Millisecond)
+	defer cancel()
+	g.Run(ctx)
+	if n := opened.Load(); n != 4 { // at 0, .3, .6 and .9 s
+		t.Errorf("%d connections, want 4", n)
+	}
+	if s := g.Status(); s.Line != Live || s.Behind != 3 {
+		t.Errorf("%+v", s)
 	}
 }

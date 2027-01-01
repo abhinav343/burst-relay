@@ -16,6 +16,7 @@ import (
 	"os"
 	"os/signal"
 	"runtime/debug"
+	"slices"
 	"strings"
 	"sync"
 	"syscall"
@@ -32,6 +33,7 @@ import (
 	"github.com/abhinav343/burst-relay/internal/store"
 	"github.com/abhinav343/burst-relay/internal/watch"
 	"github.com/abhinav343/burst-relay/internal/web"
+	"github.com/abhinav343/burst-relay/notice"
 )
 
 var built string // the Dockerfile sets this, because the image is made without the git history
@@ -87,8 +89,15 @@ func name(cfg config.Config) string {
 	return host + "/" + cfg.HTTPAddr
 }
 
+// client leaves the heartbeat out of the topics that relays share, because each
+// of them reads it by itself.
 func client(cfg config.Config) gcn.Config {
-	return gcn.Config{Instance: name(cfg), ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Group: cfg.Group, Topics: cfg.Topics, Domain: cfg.Domain,
+	topics := cfg.Topics
+	if len(topics) == 0 {
+		topics = gcn.DefaultTopics
+	}
+	topics = slices.DeleteFunc(slices.Clone(topics), notice.IsHeartbeat)
+	return gcn.Config{Instance: name(cfg), ClientID: cfg.ClientID, ClientSecret: cfg.ClientSecret, Group: cfg.Group, Topics: topics, Domain: cfg.Domain,
 		OnlyNew: cfg.OnlyNew, Brokers: cfg.Brokers, TokenURL: cfg.TokenURL, Insecure: cfg.Insecure}
 }
 

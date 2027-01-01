@@ -138,6 +138,75 @@ func TestOldHeartbeatsAreSkipped(t *testing.T) {
 	}
 }
 
+// Two programs in one group share the topics, and a topic with one partition
+// goes to only one of them. Each still has to know that the line is open.
+func TestEveryoneHearsTheHeartbeat(t *testing.T) {
+	const beat = notice.HeartbeatTopic
+	s, cfg := start(t, "a", beat)
+	cfg.Topics = []string{"a"}
+	ctx, cancel := context.WithTimeout(context.Background(), 15*time.Second)
+	defer cancel()
+	s.Publish(ctx, beat, []byte("old"))
+	heard := make(chan int, 1000)
+	for i := range 2 {
+		c := client(t, cfg)
+		defer c.Close()
+		go c.Heartbeats(ctx, func(at time.Time) {
+			if time.Since(at) > 10*time.Second {
+				t.Errorf("a heartbeat from %v", at)
+			}
+			heard <- i
+		})
+	}
+	go s.Beat(ctx, 50*time.Millisecond)
+	for n := [2]int{}; n[0] < 3 || n[1] < 3; {
+		select {
+		case i := <-heard:
+			n[i]++
+		case <-ctx.Done():
+			t.Fatalf("heard %v heartbeats", n)
+		}
+	}
+}
+
+func TestBehindCountsWhatWasNotRead(t *testing.T) {
+	ctx := context.Background()
+	s, cfg := start(t, "a", notice.HeartbeatTopic)
+	for range 5 {
+		s.Publish(ctx, "a", []byte("x"))
+		s.Publish(ctx, notice.HeartbeatTopic, []byte("beat"))
+	}
+	c := client(t, cfg)
+	defer c.Close()
+	got := read(t, c, 5)
+	for _, x := range []struct{ upTo, want int }{{2, 3}, {5, 0}} {
+		if err := c.Commit(ctx, got[:x.upTo]); err != nil {
+			t.Fatal(err)
+		}
+		if n, err := c.Behind(ctx); err != nil || n != int64(x.want) {
+			t.Errorf("%d of 5 read: %d behind, %v, want %d", x.upTo, n, err, x.want)
+		}
+	}
+}
+
+// What OnlyNew skips was never meant to be read.
+func TestSkippedIsNotBehind(t *testing.T) {
+	ctx := context.Background()
+	s, cfg := start(t, "a")
+	for range 5 {
+		s.Publish(ctx, "a", []byte("old"))
+	}
+	cfg.OnlyNew = true
+	c := client(t, cfg)
+	defer c.Close()
+	pctx, cancel := context.WithTimeout(ctx, time.Second)
+	defer cancel()
+	c.Poll(pctx, 10)
+	if n, err := c.Behind(ctx); err != nil || n != 0 {
+		t.Errorf("%d behind, %v", n, err)
+	}
+}
+
 func TestWrongSecret(t *testing.T) {
 	s, cfg := start(t, "a")
 	cfg.ClientSecret = "wrong"
