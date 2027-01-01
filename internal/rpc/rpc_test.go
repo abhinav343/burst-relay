@@ -6,6 +6,7 @@ import (
 	"io"
 	"log/slog"
 	"net"
+	"strings"
 	"testing"
 	"time"
 
@@ -221,6 +222,24 @@ func TestListGetStatus(t *testing.T) {
 	st, err := r.c.GetStatus(c, &pb.GetStatusRequest{})
 	if err != nil || st.Notices != 2 || st.Line != "live" {
 		t.Fatal(st, err)
+	}
+}
+
+func TestOriginalThatWasNotKept(t *testing.T) {
+	r := newRig(t, nil)
+	c := ctx10(t)
+	_, err := r.db.Save(c, []store.Incoming{{Topic: "t", Raw: make([]byte, 1_000_000), Notice: notice.Notice{Title: "MS1", Test: true, HasSkymap: true}}}, time.Now().Add(-store.KeepTestMaps-time.Hour))
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.db.DropTestMaps(c, time.Now().Add(-store.KeepTestMaps)); err != nil {
+		t.Fatal(err)
+	}
+	if _, err := r.c.GetNotice(c, &pb.GetNoticeRequest{Seq: 1, Raw: true}); status.Code(err) != codes.NotFound || !strings.Contains(err.Error(), "7 days") {
+		t.Errorf("the original: %v", err)
+	}
+	if g, err := r.c.GetNotice(c, &pb.GetNoticeRequest{Seq: 1}); err != nil || g.Notice.Title != "MS1" {
+		t.Errorf("the alert: %v, %v", g, err)
 	}
 }
 

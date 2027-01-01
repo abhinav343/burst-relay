@@ -259,13 +259,16 @@ func (s *Store) Notice(ctx context.Context, seq int64) (Stored, error) {
 	return one(pgx.CollectOneRow(rows, scanNotice))
 }
 
-// Raw gets the bytes exactly as NASA sent them.
+// Raw gets the bytes exactly as NASA sent them, or ErrNotKept.
 func (s *Store) Raw(ctx context.Context, seq int64) ([]byte, string, error) {
 	var b []byte
 	var format string
-	err := s.pool.QueryRow(ctx, `SELECT raw, format FROM notices WHERE seq = $1`, seq).Scan(&b, &format)
+	var gone bool
+	err := s.pool.QueryRow(ctx, `SELECT raw, format, raw = '' AND sha256 <> sha256(raw) FROM notices WHERE seq = $1`, seq).Scan(&b, &format, &gone)
 	if errors.Is(err, pgx.ErrNoRows) {
 		err = ErrNotFound
+	} else if gone {
+		err = ErrNotKept
 	}
 	return b, format, err
 }

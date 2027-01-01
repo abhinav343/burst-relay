@@ -135,6 +135,8 @@ func (s *Server) wrap(h handler) http.Handler {
 			reply(w, p.status, map[string]string{"error": p.msg})
 		case errors.Is(err, store.ErrNotFound):
 			reply(w, 404, map[string]string{"error": "not found"})
+		case errors.Is(err, store.ErrNotKept):
+			reply(w, 410, map[string]string{"error": err.Error()})
 		case errors.Is(err, store.ErrTooMany):
 			reply(w, 409, map[string]string{"error": fmt.Sprintf("you already have %d receivers", store.MaxReceivers)})
 		case errors.Is(err, store.ErrUnconfirmed):

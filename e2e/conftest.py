@@ -120,6 +120,7 @@ def system(programs):
         "GCN_TOKEN_URL": f"http://127.0.0.1:{token}/oauth2/token", "GCN_INSECURE": "yes", "BURST_SILENT_AFTER": "4s"}
     sim = lambda: subprocess.Popen([programs / "gcn-sim", "-broker", str(broker), "-token", str(token), "-gap", "400ms", "-speed", "300"], stdout=subprocess.DEVNULL)
     relay = Relay(programs, env, port)
+    relay.sql = lambda q: psql(f"SET search_path = {schema}; {q}")
     relay.sim = sim()
     relay.new_sim = sim
     relay.start()

@@ -63,6 +63,15 @@ def test_one_alert_opens_with_its_whole_event_and_the_original(page):
     no_errors(page)
 
 
+def test_an_original_that_was_not_kept_is_explained(page, system):
+    seq = page.wait.until(lambda d: d.execute_script("const r = document.querySelector('tr.row'); r.querySelector('button').click(); return r.dataset.seq"))
+    system.sql(f"UPDATE notices SET raw = '' WHERE seq = {seq}")  # what the clean-up does
+    click(page, page.wait.until(lambda d: one(d, ".raw")))
+    page.wait.until(lambda d: "only kept for 7 days." in text(d, ".more"))
+    assert not every(page, ".raw")
+    no_errors(page, "410")
+
+
 def test_search_and_kind(page):
     page.execute_script("const s=document.querySelector('[name=kind]'); s.value='neutrino'; s.dispatchEvent(new Event('input',{bubbles:true}))")
     page.wait.until(lambda d: every(d, "tr.row") and all("IceCube" in r.text for r in every(d, "tr.row")))
