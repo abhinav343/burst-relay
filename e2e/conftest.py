@@ -55,23 +55,28 @@ def text(d, css):
 class Receiver(http.server.ThreadingHTTPServer):
     daemon_threads = True
 
-    def __init__(self):
-        self.calls, self.answer = [], 200
+    def __init__(self, bind="127.0.0.1", name="127.0.0.1"):
+        self.calls, self.answer, self.agrees = [], 200, True
         outer = self
 
         class H(http.server.BaseHTTPRequestHandler):
             def do_POST(self):
-                body = self.rfile.read(int(self.headers["Content-Length"]))
-                outer.calls.append((dict(self.headers), json.loads(body)))
+                body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+                outer.calls.append((dict(self.headers), body))
                 self.send_response(outer.answer)
                 self.end_headers()
+                if body["type"] == "challenge" and outer.agrees:
+                    self.wfile.write(body["challenge"].encode())
 
             def log_message(self, *a):
                 pass
 
-        super().__init__(("127.0.0.1", 0), H)
+        super().__init__((bind, 0), H)
         threading.Thread(target=self.serve_forever, daemon=True).start()
-        self.url = f"http://127.0.0.1:{self.server_port}/hook"
+        self.url = f"http://{name}:{self.server_port}/hook"
+
+    def alerts(self):
+        return [b for _, b in self.calls if "notice" in b]
 
 
 class Relay:
@@ -126,13 +131,19 @@ def system(programs):
     psql(f"DROP SCHEMA {schema} CASCADE")
 
 
-@pytest.fixture(scope="session")
-def chrome():
+def browser(*args):
     o = webdriver.ChromeOptions()
-    for a in ("--headless=new", "--window-size=1360,900", "--force-prefers-reduced-motion"):
+    for a in ("--headless=new", "--window-size=1360,900", "--force-prefers-reduced-motion", *args):
         o.add_argument(a)
     o.set_capability("goog:loggingPrefs", {"browser": "ALL"})
     d = webdriver.Chrome(options=o)
+    d.wait = WebDriverWait(d, 15, poll_frequency=0.1, ignored_exceptions=(Exception,))
+    return d
+
+
+@pytest.fixture(scope="session")
+def chrome():
+    d = browser()
     yield d
     d.quit()
 
@@ -143,8 +154,7 @@ def page(chrome, system):
     chrome.execute_script("sessionStorage.clear()")
     chrome.get(system.url)
     chrome.get_log("browser")
-    chrome.wait = WebDriverWait(chrome, 15, poll_frequency=0.1, ignored_exceptions=(Exception,))
-    chrome.wait.until(lambda d: d.find_elements("css selector", "tr.row"))
+    chrome.wait.until(lambda d: every(d, "tr.row") and one(d, "#token-form").is_displayed())
     return chrome
 
 

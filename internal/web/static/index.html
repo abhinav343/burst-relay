@@ -49,13 +49,20 @@
 
 <section class="send" id="send" aria-labelledby="send-h">
   <h2 id="send-h">Send them on</h2>
-  <form id="token-form">
+  <div id="sign-in" hidden>
+    <p class="wrong" id="sign-in-say" role="status"></p>
+    <p>Sign in to have alerts sent to your own web address. It is free, and you can have 5 receivers.</p>
+    <p>I keep your GitHub number and user name, your receivers, and a fingerprint of each API key. No password and no e-mail address. I run this relay, so I can see your receivers. If you delete your account, all of it goes at once, and the last backup with it is gone within 40 days.</p>
+    <a class="go" id="github" href="/oauth2/authorization/github">Sign in with GitHub</a>
+  </div>
+  <form id="token-form" hidden>
     <p>Enter the relay's BURST_TOKEN to manage where alerts are sent. This tab forgets it when you close it.</p>
     <label>Token <input name="token" type="password" autocomplete="off" required></label>
     <button>Open</button>
     <p class="wrong" id="token-wrong" role="alert"></p>
   </form>
   <div id="manage" hidden>
+    <p id="who"></p>
     <div class="bar"><button type="button" id="new-sub">Add a receiver</button><button type="button" class="quiet" id="lock">Forget the token</button></div>
     <div id="secret" role="status"></div>
     <form id="sub-form" hidden novalidate>
@@ -90,6 +97,16 @@
       <div id="tried" role="status"></div>
     </form>
     <div id="subs"></div>
+    <div id="mine" hidden>
+      <h3>API keys</h3>
+      <p>For <a href="https://github.com/abhinav343/burst-relay#get-alerts-out-of-it">burstctl</a> and your own scripts. Whoever has a key can manage your receivers, until you delete it.</p>
+      <ul id="keys"></ul>
+      <form id="key-form" class="line"><label>What is it for? <input name="key_name" maxlength="100" autocomplete="off" required></label><button>Make a key</button></form>
+      <h3>Delete your account</h3>
+      <p>Your receivers, your API keys and your account go at once, and nobody can bring them back.</p>
+      <form id="delete-form" class="line"><label><span>Type your user name, <b id="my-name"></b>, if you are sure</span><input name="user_name" autocomplete="off" autocapitalize="none" spellcheck="false"></label><button class="quiet">Delete my account</button></form>
+      <p class="wrong" id="mine-wrong" role="alert"></p>
+    </div>
   </div>
 </section>
 </main>

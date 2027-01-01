@@ -9,7 +9,8 @@
 //	burstctl sub list | check ID | history ID | test ID | pause ID | resume ID | delete ID
 //	burstctl again DELIVERY-ID          send a finished delivery once more
 //
-// BURST_TOKEN must be set for sub and again.
+// For sub and again, set BURST_KEY to an API key that you made on the relay's
+// page. If the relay is your own, set BURST_TOKEN to its token instead.
 package main
 
 import (
@@ -356,33 +357,66 @@ func sub(ctx context.Context, args []string) error {
 	return fmt.Errorf("unknown command %q", "sub "+cmd)
 }
 
-func call(ctx context.Context, method, path string, body any, out io.Writer) error {
+// token is what the relay wants to see. An API key is first changed into a
+// pass, which is good for ten minutes.
+func token(ctx context.Context) (string, error) {
+	key := os.Getenv("BURST_KEY")
+	if key == "" {
+		if t := os.Getenv("BURST_TOKEN"); t != "" {
+			return t, nil
+		}
+		return "", errors.New("set BURST_KEY or BURST_TOKEN first")
+	}
+	b, err := ask(ctx, "POST", "/account/keys/token", key, nil)
+	if err != nil {
+		return "", fmt.Errorf("BURST_KEY: %w", err)
+	}
+	var pass struct{ Token string }
+	if json.Unmarshal(b, &pass); pass.Token == "" {
+		return "", errors.New("BURST_KEY: this relay has no accounts")
+	}
+	return pass.Token, nil
+}
+
+func ask(ctx context.Context, method, path, token string, body any) ([]byte, error) {
 	var rd io.Reader
 	if body != nil {
 		b, err := json.Marshal(body)
 		if err != nil {
-			return err
+			return nil, err
 		}
 		rd = bytes.NewReader(b)
 	}
 	req, err := http.NewRequestWithContext(ctx, method, strings.TrimSuffix(*httpAddr, "/")+path, rd)
 	if err != nil {
-		return err
+		return nil, err
 	}
-	req.Header.Set("Authorization", "Bearer "+os.Getenv("BURST_TOKEN"))
+	req.Header.Set("Authorization", "Bearer "+token)
 	resp, err := http.DefaultClient.Do(req)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	defer resp.Body.Close()
 	b, err := io.ReadAll(resp.Body)
 	if err != nil {
-		return err
+		return nil, err
 	}
 	if resp.StatusCode > 299 {
 		var e struct{ Error string }
 		json.Unmarshal(b, &e)
-		return fmt.Errorf("%s: %s", resp.Status, e.Error)
+		return nil, fmt.Errorf("%s: %s", resp.Status, e.Error)
+	}
+	return b, nil
+}
+
+func call(ctx context.Context, method, path string, body any, out io.Writer) error {
+	t, err := token(ctx)
+	if err != nil {
+		return err
+	}
+	b, err := ask(ctx, method, path, t, body)
+	if err != nil {
+		return err
 	}
 	if len(b) == 0 {
 		fmt.Fprintln(out, "done")
