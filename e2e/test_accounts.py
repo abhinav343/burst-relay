@@ -179,7 +179,8 @@ def test_a_backup_brings_receivers_and_accounts_back(two, receiver):
     click(eve, button(eve, "Check it", ".sub"))
     until(receiver.alerts, 60)
     subprocess.run(os.environ["RESTORE"], shell=True, check=True)
-    until(lambda: eve.execute_script("return fetch('/account/version').then(r => r.ok)"), 90)
+    # While programs start again a request can also be cut off. That means "not yet".
+    until(lambda: eve.execute_script("return fetch('/account/version').then(r => r.ok, () => false)"), 90)
     before = len(receiver.alerts())
     until(lambda: len(receiver.alerts()) > before, 60)
     sign_in(eve, "eve")
