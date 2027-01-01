@@ -9,6 +9,7 @@ import (
 	"encoding/json"
 	"fmt"
 	"io"
+	mrand "math/rand/v2"
 	"net"
 	"net/http"
 	"net/http/httptest"
@@ -46,14 +47,34 @@ func Build(dir, pkg string, tags ...string) (string, error) {
 	return out, nil
 }
 
-// FreePort finds a port nobody uses right now.
+var ports struct {
+	sync.Mutex
+	given map[int]bool
+}
+
+// FreePort finds a port nobody uses right now and does not give it out again.
+// It stays below the ports that the system hands to whoever asks for any, or
+// another test could get this one before the relay takes it.
 func FreePort() int {
-	l, err := net.Listen("tcp", "127.0.0.1:0")
-	if err != nil {
-		panic(err)
+	ports.Lock()
+	defer ports.Unlock()
+	for range 1000 {
+		p := 20000 + mrand.IntN(12000)
+		if ports.given[p] {
+			continue
+		}
+		l, err := net.Listen("tcp", fmt.Sprintf("127.0.0.1:%d", p))
+		if err != nil {
+			continue
+		}
+		l.Close()
+		if ports.given == nil {
+			ports.given = map[int]bool{}
+		}
+		ports.given[p] = true
+		return p
 	}
-	defer l.Close()
-	return l.Addr().(*net.TCPAddr).Port
+	panic("no free port")
 }
 
 // Got is one call a receiver got.
@@ -193,7 +214,9 @@ func (r *Relay) Up(timeout time.Duration) error {
 	for end := time.Now().Add(timeout); time.Now().Before(end); time.Sleep(20 * time.Millisecond) {
 		if resp, err := http.Get(r.URL + "/healthz"); err == nil {
 			resp.Body.Close()
-			return nil
+			if resp.StatusCode == http.StatusOK && r.Running() {
+				return nil
+			}
 		}
 		if !r.Running() {
 			break
