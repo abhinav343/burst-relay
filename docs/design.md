@@ -38,6 +38,10 @@ The promise it has to keep: **once NASA has published an alert and the relay has
 
 **Order of numbers.** Every alert gets a number, `seq`. Two transactions could take numbers 7 and 8 and commit 8 first, and a reader that had moved past 8 would never see 7. So writers take a lock for the length of the transaction. Numbers then appear in order.
 
+**Tables change in numbered steps.** Each file in `internal/store/migrations` runs once, and the database remembers which ones it has had. Relays that start together take turns. A step must also suit the version of the relay before it, because that is the one that comes back if a release goes wrong.
+
+**The clean-up leaves one delivery for each event.** That is how the relay knows that a receiver was told about the event and must get the corrections too. Everything else about a finished delivery goes after 30 days.
+
 **Webhooks can repeat, and say so.** If the relay dies after the receiver said OK but before saving that, it must send again. The `webhook-id` header stays the same for every try, so the receiver can drop repeats.
 
 **Order within one event.** An update never overtakes the first alert for the same burst to the same receiver. Different bursts do not wait for each other.

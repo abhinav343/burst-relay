@@ -82,3 +82,25 @@ footer :focus-visible, .does :focus-visible { outline-color: #fff; }
   th:first-child { width: 34%; } td b { width: calc((100% - 3rem) * var(--v, 0)); margin-right: .3rem; } td, tbody th { padding-right: .5rem; }
 }
 @media (prefers-reduced-motion: reduce) { * { transition: none !important; } }
+
+/* The status page: the days lie under each other like the turns of a seismograph's drum. */
+.status { --ground: var(--green); --trouble: var(--orange); background: var(--ground); }
+.status[data-is=down] { --ground: var(--orange); --trouble: var(--violet); } /* or the marks would vanish into the page */
+.trouble { fill: var(--trouble); }
+.status[data-is=unknown] { --ground: var(--ink); }
+.status header, .status .toy { background: var(--ground); }
+.status[data-is=unknown] :is(header, .toy) { color: #d9f7e3; }
+.status h1 a { text-decoration: none; }
+#word { font-weight: 900; font-stretch: 125%; font-size: clamp(3.4rem, 15vw, 15rem); line-height: .9; letter-spacing: -.045em; margin: .1em 0 .18em -.04em; max-width: none; }
+#drum { margin-top: 2.2rem; }
+.day { display: grid; grid-template-columns: 6.5rem 1fr 7.5rem; gap: 0 1.2rem; align-items: center; border-top: 2px solid currentColor; }
+.day svg { display: block; width: 100%; height: 2.6rem; padding: 5px 0; }
+.day span { font-weight: 700; font-variant-numeric: tabular-nums; } .day span:last-child { text-align: right; } .day .bad { text-decoration: underline; text-decoration-thickness: 3px; }
+.hours { display: flex; justify-content: space-between; margin: 0 8.7rem 0 7.7rem; border-top: 2px solid currentColor; padding-top: .3rem; font-size: .95rem; font-variant-numeric: tabular-nums; }
+#pick { min-height: 1.6em; margin-top: .6rem; font-weight: 700; }
+.key svg { width: .7rem; height: 1.6rem; }
+.status .run p + p { margin-top: 1rem; }
+#outages, #days { max-width: 52rem; margin: 1rem 0; } #outages th:first-child, #days th:first-child { width: 32%; }
+@media (max-width: 40rem) {
+  .day { grid-template-columns: 1fr auto; padding-top: .4rem; } .day svg { grid-column: 1 / -1; grid-row: 2; height: 2.2rem; } .hours { margin: 0; } .hours span:nth-child(even) { display: none; }
+}

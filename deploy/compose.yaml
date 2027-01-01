@@ -1,0 +1,45 @@
+# Burst Relay on a server that is open to the internet. docs/running.md says how.
+name: burst-relay
+services:
+  db:
+    image: postgres:17-alpine
+    restart: unless-stopped
+    environment:
+      POSTGRES_USER: burst
+      POSTGRES_PASSWORD: ${POSTGRES_PASSWORD:?is not set in .env}
+    volumes: [db:/var/lib/postgresql/data]
+    healthcheck:
+      test: pg_isready -h 127.0.0.1 -U burst
+      interval: 2s
+      retries: 30
+  relay:
+    image: ghcr.io/abhinav343/burst-relay:${TAG:?is not set in .env}
+    restart: unless-stopped
+    depends_on:
+      db: { condition: service_healthy }
+    hostname: relay # Kafka knows the relay by this name, so it must stay the same
+    stop_grace_period: 15s
+    environment:
+      DATABASE_URL: postgres://burst:${POSTGRES_PASSWORD}@db:5432/burst?sslmode=disable
+      BURST_HTTP: :8088
+      BURST_GRPC: :9088
+      BURST_TOKEN: ${BURST_TOKEN:?is not set in .env}
+      GCN_CLIENT_ID: ${GCN_CLIENT_ID:?is not set in .env}
+      GCN_CLIENT_SECRET: ${GCN_CLIENT_SECRET:?is not set in .env}
+      GCN_GROUP: ${GCN_GROUP:-burst-relay}
+      GOMEMLIMIT: 256MiB
+    ports: ["127.0.0.1:8088:8088", "127.0.0.1:9088:9088"] # for someone who is signed in to the server
+  caddy:
+    image: caddy:2-alpine
+    restart: unless-stopped
+    depends_on: [relay]
+    environment:
+      SITE: ${SITE:?is not set in .env}
+    volumes:
+      - ./Caddyfile:/etc/caddy/Caddyfile:ro
+      - ./state:/srv/state:ro
+      - caddy:/data
+    ports: ["80:80", "443:443"]
+volumes:
+  db:
+  caddy:

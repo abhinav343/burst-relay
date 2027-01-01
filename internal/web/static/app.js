@@ -170,6 +170,7 @@ async function toggle(seq, open) {
     ["Error", n.error_deg != null && degrees(n.error_deg) + (n.containment ? ` (${Math.round(n.containment * 100)}% sure)` : "")],
     ["False alarms", n.far_hz && farWords(n.far_hz)], ["Topic", n.topic], ["Number", n.seq], ["Not read", n.parse_error]].filter(([, v]) => v);
   if (/^https?:\/\//.test(n.skymap_url ?? "")) facts.push(["Sky map", el("a", { href: n.skymap_url, rel: "noopener noreferrer" }, n.skymap_url)]);
+  facts.push(["At NASA", el("a", { href: atNASA(n), rel: "noopener noreferrer" }, n.kind === "circular" ? "the circulars about this" : "what these notices are")]);
   const story = el("div");
   const raw = el("div", {}, el("button", { type: "button", id: `raw-${seq}`, class: "raw", onclick: async (e) => {
     e.target.disabled = true;
@@ -187,6 +188,12 @@ async function toggle(seq, open) {
         el("span", {}, x.alert_type + (x.error_deg != null ? `, within ${degrees(x.error_deg)}` : "") + (x.kind === "circular" ? `: ${x.title}` : "")));
     })));
   } catch (e) { story.append(el("p", {}, e.message)); }
+}
+
+// NASA asks everyone who shows its alerts to link back. Single notices have no
+// page of their own there, circulars do.
+function atNASA(n) {
+  return n.kind === "circular" ? "https://gcn.nasa.gov/circulars?" + new URLSearchParams({ query: n.event_name || n.title }) : "https://gcn.nasa.gov/notices";
 }
 
 function farWords(hz) {

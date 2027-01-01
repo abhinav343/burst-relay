@@ -34,7 +34,12 @@ import (
 	"github.com/abhinav343/burst-relay/internal/web"
 )
 
+var built string // the Dockerfile sets this, because the image is made without the git history
+
 func version() string {
+	if built != "" {
+		return built
+	}
 	if i, ok := debug.ReadBuildInfo(); ok {
 		for _, s := range i.Settings {
 			if s.Key == "vcs.revision" && len(s.Value) >= 7 {
@@ -177,6 +182,7 @@ func run(ctx context.Context, cfg config.Config, log *slog.Logger) error {
 		defer leave()
 		return dl.Run(ctx, news)
 	})
+	part("clean-up", func() error { db.KeepClean(ctx, time.Hour, log); return nil })
 	source := ""
 	if cfg.ClientID != "" {
 		source = cfg.Domain
